@@ -605,6 +605,7 @@ pub(crate) mod tests {
             memory: crate::memory::testutil::mem(d.path()),
             guard: crate::guardrails::GuardConfig { claude_bin: "/nonexistent/claude".into(), ..crate::guardrails::GuardConfig::from_env() },
             data_dir: d.path().to_path_buf(),
+            update: crate::update::Updater::new(None),
         };
         let project = crate::model::Project {
             id: "p1".into(),

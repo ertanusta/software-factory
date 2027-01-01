@@ -50,11 +50,10 @@ Pull requests are not opened until you add an **Open PR** step to the chain, in 
 
 ## Requirements
 
-- macOS or Linux
+- macOS, or Linux with glibc 2.35 or newer (Ubuntu 22.04, Debian 12)
 - [Claude Code](https://code.claude.com/docs), installed and logged in
 - Git
-- A recent stable Rust toolchain (2024 edition)
-- Node.js and npm
+- Node.js and npm, for the browser used in the test stage
 
 Claude usage is billed to your own subscription or API account.
 
@@ -62,7 +61,33 @@ Semantic search needs an Apple Silicon Mac, or Ubuntu 24.04, Debian 13 or newer 
 
 ## Getting started
 
-Build and start the server:
+Install the latest release and start it:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ertanusta/software-factory/main/install.sh | sh
+software-factory
+```
+
+The files go to `~/.local/share/software-factory` and the `software-factory` command to `~/.local/bin`. If the
+command is not found, that folder is not on your `PATH`; the installer prints the full path to use.
+
+Open <http://localhost:7171> and add a project. The UI is in English; you can switch to Turkish
+under the gear icon in the top bar.
+
+On first start the server downloads Chromium in the background. The test stage uses it.
+
+### Updating
+
+Open **General settings** and press **Update**. Software Factory downloads the latest release from GitHub,
+checks it, replaces the server, the `sf` tool and the UI, and restarts. It asks you to wait if a job is
+running. Projects, jobs and settings are not touched. The version you had is kept in the `.previous` folder of
+the install.
+
+GitHub is asked for the latest version only when you open that page.
+
+### Building from source
+
+This needs a recent stable Rust toolchain (2024 edition) as well.
 
 ```bash
 git clone https://github.com/ertanusta/software-factory.git
@@ -73,7 +98,7 @@ cargo build --release
 
 Use `cargo build`, not `cargo run`. The build also produces `sf`, the command line tool the agents call.
 
-Start the UI in a second terminal, from the repository root:
+Start the UI in a second terminal, from the repository root, and open <http://localhost:5173>:
 
 ```bash
 cd web
@@ -81,16 +106,13 @@ npm ci
 npm run dev
 ```
 
-Open <http://localhost:5173> and add a project. The UI is in English; you can switch to Turkish
-under the gear icon in the top bar.
-
-On first start the server downloads Chromium in the background. The test stage uses it.
+A copy built from source is updated with `git pull` and a new build, not from the settings page.
 
 ## Configuration
 
 | Variable | Default | |
 |---|---|---|
-| `SF_PORT` | `7171` | Server port. Start the UI with the same value. |
+| `SF_PORT` | `7171` | Server port |
 | `SF_DATA_DIR` | `~/.softwarefactory` | Where jobs, memory and settings are stored |
 | `SF_CLAUDE_BIN` | `claude` | Claude Code command |
 

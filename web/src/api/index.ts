@@ -1,5 +1,5 @@
 import type {
-  AppSettings, BrowserStatus, CreateJobInput, Job, SlotLease, SlotView, Stage, TranscriptItem, UpdateJobInput, ClaudeFile, ClaudeFiles, ContextBudget, MemoryLintReport, MemoryGuardStatus, MemoryAudit, MemoryModelsStatus, EvalReport, CreateProjectInput, DirListing, ExternalItem, ExternalScope, HomeInfo, IntegrationInput,
+  AppSettings, BrowserStatus, CreateJobInput, Job, SlotLease, SlotView, Stage, TranscriptItem, UpdateJobInput, ClaudeFile, ClaudeFiles, ContextBudget, MemoryLintReport, MemoryGuardStatus, MemoryAudit, MemoryModelsStatus, UpdateStatus, EvalReport, CreateProjectInput, DirListing, ExternalItem, ExternalScope, HomeInfo, IntegrationInput,
   IntegrationUpdate, PathInspection, Project, ProjectDoc, RemoteConfigView, ResourceReport, SkillImportResult, UpdateProjectInput,
   JobMemory, ModelCatalog, MemoryHealth, MemoryNote, MemoryNotesParams, MemoryProposals, MemoryQueue, MemoryQueueItem, MemorySearchParams, MemoryTerm,
   NoteInput, NotePatch, ProposalAction, ScoredNote, SeedProposal, SeedView, TermInput,
@@ -47,6 +47,11 @@ export const api = {
   /** Local models of memory search */
   memoryModels: () => req<MemoryModelsStatus>('GET', '/api/system/memory-models'),
   installMemoryModels: () => req<MemoryModelsStatus>('POST', '/api/system/memory-models/install'),
+  updateStatus: () => req<UpdateStatus>('GET', '/api/system/update'),
+  /** Asks GitHub for the latest release */
+  checkUpdate: () => req<UpdateStatus>('POST', '/api/system/update/check'),
+  /** Downloads and installs the latest release, then the server restarts itself */
+  installUpdate: () => req<UpdateStatus>('POST', '/api/system/update'),
   updateSettings: (input: Partial<AppSettings>) => req<AppSettings>('PUT', '/api/settings', input),
   models: () => req<ModelCatalog>('GET', '/api/models'),
   refreshModels: () => req<ModelCatalog>('POST', '/api/models/refresh'),

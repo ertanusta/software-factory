@@ -41,6 +41,8 @@ pub struct AppState {
     pub memory: crate::memory::Memory,
     /// Model/timeout setting of the agent guardrails
     pub guard: crate::guardrails::GuardConfig,
+    /// Self update from GitHub releases
+    pub update: crate::update::Updater,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -81,6 +83,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::memory::seed_routes::routes())
         .merge(crate::memory::local_models::routes())
         .merge(crate::permissions::routes())
+        .merge(crate::update::routes())
         .merge(crate::agent::browser::routes())
         .merge(crate::guardrails::routes::routes())
         // State-changing requests outside `/api/agent/*` come only from the UI (see `human`)

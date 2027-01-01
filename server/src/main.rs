@@ -9,6 +9,7 @@ mod chain;
 mod claude_files;
 mod context_budget;
 mod db;
+mod download;
 mod error;
 mod git;
 mod guardrails;
@@ -28,6 +29,8 @@ mod resources;
 mod skill_import;
 mod slots;
 mod store;
+mod ui;
+mod update;
 mod workspace;
 
 use std::net::SocketAddr;
@@ -85,6 +88,15 @@ async fn local_only(axum::extract::State(allowed): axum::extract::State<std::syn
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // `--version` is also how an update checks that the new server runs. Anything else is refused: all
+    // settings are environment variables, and a mistyped command must not start a server on the user's data.
+    if let Some(arg) = std::env::args().nth(1) {
+        if arg == "--version" {
+            println!("sf-server {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        anyhow::bail!("unknown argument: {arg}");
+    }
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "sf_server=info,tower_http=warn".into()))
         .init();
@@ -115,8 +127,9 @@ async fn main() -> anyhow::Result<()> {
         agent::managed::sync_logged(&p).await;
     }
 
+    let package = update::package_dir();
     let orch = orchestrator::Orchestrator::new(&format!("http://127.0.0.1:{port}"));
-    let state = api::AppState { orch, models, store, settings, secrets, analysis, resources, jobs, tokens: agent_api::AgentTokens::default(), leases, transcripts: agent::transcript::Transcripts::new(&data_dir), procs: Default::default(), memory: memory::Memory::new(&data_dir, memory::MemoryConfig::from_env()), guard: guardrails::GuardConfig::from_env(), data_dir: data_dir.clone() };
+    let state = api::AppState { orch, models, store, settings, secrets, analysis, resources, jobs, tokens: agent_api::AgentTokens::default(), leases, transcripts: agent::transcript::Transcripts::new(&data_dir), procs: Default::default(), memory: memory::Memory::new(&data_dir, memory::MemoryConfig::from_env()), guard: guardrails::GuardConfig::from_env(), data_dir: data_dir.clone(), update: update::Updater::new(package.clone()) };
     slots::watchdog::spawn(state.clone());
     // Headless Chromium for the UI test of the Test stage: if not installed, installed once in the
     // background
@@ -132,7 +145,11 @@ async fn main() -> anyhow::Result<()> {
     state.memory.local().reap_orphans();
     state.orch.start(state.clone());
     human::init(port);
-    let app = api::router(state)
+    let mut app = api::router(state);
+    if let Some(dir) = &package {
+        app = ui::attach(app, &dir.join("web"));
+    }
+    let app = app
         .layer(middleware::from_fn_with_state(std::sync::Arc::new(allowed_origins(port)), local_only))
         .layer(TraceLayer::new_for_http());
 

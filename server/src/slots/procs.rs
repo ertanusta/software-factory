@@ -147,6 +147,12 @@ impl AppProcs {
         }
     }
 
+    /// Before the server restarts itself
+    pub async fn stop_all(&self) {
+        let all: Vec<Running> = self.inner.lock().await.drain().map(|(_, r)| r).collect();
+        futures_util::future::join_all(all.into_iter().map(|r| terminate(r.child))).await;
+    }
+
     /// If the process exited on its own, removes the record and returns `None`.
     pub async fn status(&self, project_id: &str, slot_id: &str) -> Option<AppInfo> {
         let mut g = self.inner.lock().await;

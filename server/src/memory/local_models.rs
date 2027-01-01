@@ -106,8 +106,6 @@ const START_TIMEOUT: Duration = Duration::from_secs(90);
 const CALL_TIMEOUT: Duration = Duration::from_secs(20);
 /// A server that failed to start or does not answer is not retried for this long
 const COOLDOWN: Duration = Duration::from_secs(60);
-/// Longest wait for a response or data during a download
-const STALL: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60 });
 /// An idle server unloads the model from memory
 const SLEEP_IDLE_SECS: &str = "300";
 
@@ -304,28 +302,16 @@ impl LocalModels {
 
     /// Downloads the file; error if its size or SHA-256 does not match
     async fn download(&self, a: &Asset, part: &Path) -> anyhow::Result<()> {
-        use tokio::io::AsyncWriteExt;
-        let mut resp = tokio::time::timeout(STALL, self.0.http.get(&a.url).send()).await.context("download stalled")??.error_for_status()?;
-        let mut f = tokio::fs::File::create(part).await?;
-        let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
-        let mut n = 0u64;
-        while let Some(chunk) = tokio::time::timeout(STALL, resp.chunk()).await.context("download stalled")?? {
-            n += chunk.len() as u64;
-            if n > a.size {
-                bail!("unexpected size");
+        crate::download::fetch(self.0.http.get(&a.url), a.size, &a.sha256, part, &self.0.downloaded).await
+    }
+
+    /// Shuts the sidecar servers down; the next call starts them again
+    pub async fn stop(&self) {
+        for k in [Kind::Embed, Kind::Rerank] {
+            if let Some(mut c) = self.server(k).lock().await.running.take().and_then(|r| r.child) {
+                let _ = c.kill().await;
             }
-            hash.update(&chunk);
-            f.write_all(&chunk).await?;
-            self.0.downloaded.fetch_add(chunk.len() as u64, Ordering::Relaxed);
         }
-        f.flush().await?;
-        // So a power cut does not leave a half file under the final name
-        f.sync_all().await?;
-        let sum: String = hash.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect();
-        if n != a.size || sum != a.sha256 {
-            bail!("checksum mismatch");
-        }
-        Ok(())
     }
 
     // ---------- servers ----------

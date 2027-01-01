@@ -772,6 +772,21 @@ export interface ChainNode {
 
 export type Transition = 'auto' | 'manual'
 
+/** Version and self update of Software Factory */
+export interface UpdateStatus {
+  current: string
+  /** Installed from a release package; a source checkout is updated with git */
+  packaged: boolean
+  /** null: not checked yet, or nothing has been released */
+  latest: string | null
+  page: string | null
+  available: boolean
+  phase: 'idle' | 'downloading' | 'installing' | 'restarting'
+  /** 0–100 while downloading */
+  percent: number
+  error: string | null
+}
+
 /** Local models of memory search (semantic search + reranking) */
 export interface MemoryModelsStatus {
   /** Whether there is a prebuilt package for this operating system/processor */
