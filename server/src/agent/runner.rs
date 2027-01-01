@@ -72,10 +72,20 @@ pub fn data_dir_denied(data_dir: &std::path::Path) -> String {
     out.join(" ")
 }
 
-/// The session's single `--disallowedTools` value: data folder ban + (if any) the tainted round path ban.
-/// The lists are merged because a second flag could override the first.
-pub fn disallowed_value(data_dir: &std::path::Path, extra: Option<&str>) -> String {
-    let base = data_dir_denied(data_dir);
+/// Edit ban for the installed release package (`update::package_dir`, lexical and canonical): whatever is in
+/// its `web/` runs with the user's rights to approve, and its binaries are what SF starts.
+fn package_denied(dir: &std::path::Path) -> String {
+    let forms = crate::guardrails::paths::path_forms(dir);
+    forms.iter().flat_map(|f| ["Edit", "Write"].map(|t| format!("{t}(/{f}/**)"))).collect::<Vec<_>>().join(" ")
+}
+
+/// The session's single `--disallowedTools` value: data folder ban + package folder ban + (if any) the
+/// tainted round path ban. The lists are merged because a second flag could override the first.
+pub fn disallowed_value(data_dir: &std::path::Path, package: Option<&std::path::Path>, extra: Option<&str>) -> String {
+    let mut base = data_dir_denied(data_dir);
+    if let Some(p) = package {
+        base = format!("{base} {}", package_denied(p));
+    }
     match extra.map(str::trim).filter(|e| !e.is_empty()) {
         Some(e) => format!("{base} {e}"),
         None => base,
@@ -383,7 +393,7 @@ pub async fn spawn(state: &AppState, spec: AgentSpec, events: mpsc::Sender<(Stri
         .args(["--tools", spec.tools, "--allowedTools", &spec.allowed])
         // The SF data folder (CLI token, secrets, job records) is closed to the agent
         // The write ban on protected paths in a tainted round is added to the same value
-        .args(["--disallowedTools", &disallowed_value(&state.data_dir, spec.disallowed.as_deref())])
+        .args(["--disallowedTools", &disallowed_value(&state.data_dir, state.update.package(), spec.disallowed.as_deref())])
         .args(["--append-system-prompt", &spec.system_prompt]);
     // The data folder path is not passed into the agent environment (so the path is not announced to the
     // agent). This does not hide the token: in a default install the `sf` CLI still finds it via the
@@ -869,9 +879,21 @@ mod tests {
     fn tainted_disallowed_merges_into_data_dir_list() {
         let d = tempfile::tempdir().unwrap();
         let base = data_dir_denied(d.path());
-        assert_eq!(disallowed_value(d.path(), None), base);
-        let merged = disallowed_value(d.path(), Some("Edit(.github/**) Write(.github/**)"));
+        assert_eq!(disallowed_value(d.path(), None, None), base);
+        let merged = disallowed_value(d.path(), None, Some("Edit(.github/**) Write(.github/**)"));
         assert_eq!(merged, format!("{base} Edit(.github/**) Write(.github/**)"));
+        // the installed package: no edits, through either form of the path
+        let pkg = d.path().join("app");
+        std::fs::create_dir(&pkg).unwrap();
+        let link = d.path().join("link");
+        std::os::unix::fs::symlink(&pkg, &link).unwrap();
+        let v = disallowed_value(d.path(), Some(&link), Some("Edit(.github/**)"));
+        assert!(v.starts_with(&base) && v.ends_with(" Edit(.github/**)"));
+        for dir in [link, std::fs::canonicalize(&pkg).unwrap()] {
+            for tool in ["Edit", "Write"] {
+                assert!(v.contains(&format!("{tool}(/{}/**)", dir.display())), "{tool} {}: {v}", dir.display());
+            }
+        }
     }
 
     #[test]

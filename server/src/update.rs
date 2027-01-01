@@ -146,6 +146,11 @@ impl Updater {
         self.0.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Folder of the installed release package
+    pub fn package(&self) -> Option<&Path> {
+        self.0.dir.as_deref()
+    }
+
     pub fn status(&self) -> Status {
         let s = self.state();
         let size = s.latest.as_ref().and_then(|l| l.asset.as_ref()).map_or(0, |a| a.size);
