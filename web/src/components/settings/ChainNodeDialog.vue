@@ -241,12 +241,12 @@ function save() {
         </label>
         <div class="field">
           <span class="field-label">{{ t('pipeline.chainWaitRules') }}</span>
-          <div v-for="(r, i) in draft.kind.rules" :key="i" class="flex items-center gap-1.5">
-            <select v-if="draft.kind.source === 'prState'" v-model="r.value" class="select min-w-0 flex-1" :aria-label="t('pipeline.chainWaitValue')">
+          <div v-for="(r, i) in draft.kind.rules" :key="i" class="flex items-center gap-1.5 max-sm:flex-wrap">
+            <select v-if="draft.kind.source === 'prState'" v-model="r.value" class="select min-w-0 flex-1 max-sm:basis-full" :aria-label="t('pipeline.chainWaitValue')">
               <option v-for="s in PR_STATES" :key="s" :value="s">{{ t(`pipeline.prStates.${s}`) }}</option>
               <option v-if="r.value && !(PR_STATES as readonly string[]).includes(r.value)" :value="r.value">{{ r.value }}</option>
             </select>
-            <Input v-else v-model="r.value" maxlength="100" class="h-7 min-w-0 flex-1 text-xs" :placeholder="t('pipeline.chainWaitValue')" />
+            <Input v-else v-model="r.value" maxlength="100" class="h-7 min-w-0 flex-1 text-xs max-sm:basis-full" :placeholder="t('pipeline.chainWaitValue')" />
             <span class="text-xs text-muted-foreground">→</span>
             <select :value="encode(r.target)" class="select min-w-0 flex-1" @change="setRuleTarget(i, ($event.target as HTMLSelectElement).value)">
               <option v-for="o in ruleTarget(r.target)" :key="o.value" :value="o.value">{{ o.label }}</option>
@@ -279,7 +279,8 @@ function save() {
         </label>
       </div>
 
-      <p v-if="shownError" class="text-[11px] text-destructive" role="alert">{{ shownError }}</p>
+      <!-- Always takes its line: if it appeared during a press, the buttons would move away from the pointer -->
+      <p class="min-h-4 text-[11px] leading-4 text-destructive" role="alert">{{ shownError }}</p>
       <div class="flex justify-end gap-2 pt-1">
         <Button type="button" variant="ghost" size="sm" class="h-7" @click="open = false">{{ t('common.cancel') }}</Button>
         <Button type="submit" size="sm" class="h-7" :disabled="!!shownError">{{ t('common.save') }}</Button>

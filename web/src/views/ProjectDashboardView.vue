@@ -211,7 +211,7 @@ async function rerun() {
                   <tr v-for="r in history" :key="r.id" :title="r.error ?? undefined">
                     <td class="px-3 py-2 sm:px-4">
                       <span class="font-medium">{{ t(`dashboard.kind.${r.kind}`) }}</span>
-                      <span v-if="r.model" class="ml-1.5 font-mono text-[11px] text-muted-foreground">{{ r.model.replace(/^claude-/, '') }}</span>
+                      <span v-if="r.model" class="ml-1.5 inline-block font-mono text-[11px] text-muted-foreground max-sm:ml-0">{{ r.model.replace(/^claude-/, '') }}</span>
                     </td>
                     <td class="px-2 py-2">
                       <span class="inline-flex items-center gap-1">

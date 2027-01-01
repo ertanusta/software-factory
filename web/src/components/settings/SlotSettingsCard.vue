@@ -171,9 +171,9 @@ async function save() {
             :class="selected === i ? 'bg-brand-soft/50' : 'hover:bg-accent/30'"
             @focusin="selected = i" @click="selected = i"
           >
-            <span class="grid size-6 shrink-0 place-items-center rounded-md bg-primary font-mono text-[11px] font-semibold text-primary-foreground">{{ s.id.slice(0, 2) || '?' }}</span>
+            <span class="grid size-6 shrink-0 place-items-center rounded-md bg-primary font-mono text-[11px] font-semibold text-primary-foreground max-sm:hidden">{{ s.id.slice(0, 2) || '?' }}</span>
             <Input v-model="s.id" class="h-7 w-20 font-mono text-xs" :aria-label="t('slots.id')" maxlength="16" />
-            <Input v-model="s.name" class="h-7 min-w-0 flex-1 text-[13px]" :aria-label="t('slots.name')" maxlength="40" />
+            <Input v-model="s.name" class="h-7 min-w-0 flex-1 text-[13px] max-sm:px-2" :aria-label="t('slots.name')" maxlength="40" />
             <label class="flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground" :title="t('slots.maxMinutesHint')" @click.stop>
               <span class="hidden md:inline">{{ t('slots.maxMinutes') }}</span>
               <Input
