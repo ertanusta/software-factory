@@ -105,7 +105,7 @@ const area = 'block w-full resize-y rounded-md border bg-background px-3 py-2 te
       <!-- Repos -->
       <div v-if="repoNames.length" class="space-y-1">
         <Label class="text-xs">{{ t('jobs.new.repos') }}</Label>
-        <div class="flex flex-wrap gap-1.5">
+        <div :id="`${prefix}-repos`" tabindex="-1" class="flex flex-wrap gap-1.5 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-destructive/40">
           <button
             v-for="r in repoNames" :key="r" type="button" :aria-pressed="draft.repos.includes(r)" :disabled="request === 'locked'"
             class="h-7 rounded-md border px-2 font-mono text-xs transition-colors"
