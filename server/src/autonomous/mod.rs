@@ -81,8 +81,8 @@ pub async fn approves(s: &AppState, scope: &crate::agent_api::TokenScope, req: &
         return None;
     }
     let cmd = req.input.get("command").and_then(Value::as_str)?;
-    let repos = if cmd.contains("git") { repos(&project, req.slot.unwrap_or_default()).await } else { vec![] };
-    let slot = command::Slot { dir, push_branch: job.branch.clone().filter(|_| !crate::guardrails::job_tainted(&job)), repos };
+    let repos = if cmd.contains("git") { repos(&project, req.slot.unwrap_or_default(), cmd).await } else { vec![] };
+    let slot = command::Slot { dir, push_branch: job.branch.clone().filter(|_| !crate::guardrails::job_tainted(&job)), repos, active_env: std::env::var_os("VIRTUAL_ENV").is_some() };
     match command::check(cmd, &slot) {
         Ok(run) => Some(Approval::Command(run)),
         Err(why) => {
@@ -92,7 +92,7 @@ pub async fn approves(s: &AppState, scope: &crate::agent_api::TokenScope, req: &
     }
 }
 
-async fn repos(project: &Project, slot: &str) -> Vec<command::Repo> {
+async fn repos(project: &Project, slot: &str, cmd: &str) -> Vec<command::Repo> {
     let mut out = vec![];
     for t in crate::permissions::verified_repos(project, slot).await {
         let Ok(dir) = std::fs::canonicalize(&t.dir) else { continue };
@@ -104,7 +104,10 @@ async fn repos(project: &Project, slot: &str) -> Vec<command::Repo> {
         protected.extend(project.git.repos.iter().filter_map(|r| r.branch.clone()));
         let heads = crate::git::git_out(&t.dir, &["for-each-ref", "--format=%(symref:lstrip=3)", "refs/remotes/*/HEAD"]).await.unwrap_or_default();
         protected.extend(heads.lines().filter(|l| !l.is_empty()).map(str::to_string));
-        out.push(command::Repo { dir, branch, protected, config });
+        // Only a command with `git stash` needs to know these
+        let files = if cmd.contains("stash") { crate::git::git_out(&t.dir, &["ls-tree", "-r", "-z", "--name-only", "--full-tree", "HEAD"]).await.unwrap_or_default() } else { String::new() };
+        let committed = files.split('\0').filter(|f| command::PROJECT_FILES.contains(&f.rsplit('/').next().unwrap_or_default())).map(|f| dir.join(f)).collect();
+        out.push(command::Repo { dir, branch, protected, config, committed });
     }
     out
 }

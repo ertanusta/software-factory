@@ -93,12 +93,15 @@ pub fn disallowed_value(data_dir: &std::path::Path, package: Option<&std::path::
     }
 }
 
-/// Permissions of a tainted session: instead of bare `Edit`/`Write`, only under the session folder (slot)
-/// (`//<folder>/**`, lexical and canonical). Claude Code rules cannot express "forbidden outside this
-/// folder" (a deny beats every permission); instead, an edit outside the folder falls to the permission
-/// tool and the user is asked.
+/// Edit permission of every session: instead of bare `Edit`/`Write`, which Claude Code also takes for paths
+/// outside the working folder, only under the session folder (slot, with all its repos; `//<folder>/**`). An
+/// allow rule has to match both the path as it was asked for and where it leads, so the folder is given as
+/// configured and with links resolved. Claude Code rules cannot express "forbidden outside this folder" (a deny
+/// beats every permission); instead, an edit outside the folder falls to the permission tool and the user is
+/// asked. The rules are gitignore patterns: special characters of the folder name are escaped.
 pub fn scope_edits(allowed: &str, dir: &std::path::Path) -> String {
-    let forms = crate::guardrails::paths::path_forms(dir);
+    let escape = |f: String| f.chars().flat_map(|c| ['\\', c].into_iter().skip(usize::from(!"[]*?\\".contains(c)))).collect::<String>();
+    let forms: Vec<String> = crate::guardrails::paths::path_forms(dir).into_iter().map(escape).collect();
     allowed
         .split(' ')
         .flat_map(|w| match w {
@@ -1062,7 +1065,12 @@ mod tests {
         }
         let words: Vec<&str> = s.split(' ').collect();
         assert!(!words.contains(&"Edit") && !words.contains(&"Write") && words.contains(&"Read") && words.contains(&"mcp__sf"), "{s}");
-        assert_eq!(scope_edits(TEST_ALLOWED, d.path()), TEST_ALLOWED);
+        // sessions that do not edit get no edit permission
+        for other in [TEST_ALLOWED, DESK_ALLOWED] {
+            assert_eq!(scope_edits(other, d.path()), other);
+        }
+        // the path is a pattern in the rule
+        assert!(scope_edits("Edit", std::path::Path::new("/x/a[1] *b/s")).contains("Edit(//x/a\\[1\\] \\*b/s/**)"));
     }
 
     #[test]

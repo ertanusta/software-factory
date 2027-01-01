@@ -1463,17 +1463,15 @@ impl Orchestrator {
             system_prompt.push_str(&prompts::rules_block(&rules));
         }
         // Tainted session (with containment on): Edit/Write forbidden on protected paths (relative, and
-        // absolute under the main repo root/git folder); edit permission only in the session folder, outside it
-        // the user is asked
+        // absolute under the main repo root/git folder)
         let guard = &project.pipeline.guardrails;
         let contained = crate::guardrails::tainted_session(job, stage) && guard.contain_tainted;
         let disallowed = contained.then(|| {
             let (roots, gits) = crate::guardrails::snapshot::deny_targets(project, slot.as_deref());
             crate::guardrails::paths::disallowed_tools(&guard.extra_protected, &roots, &gits)
         });
-        if contained {
-            allowed = runner::scope_edits(&allowed, &cwd);
-        }
+        // In every session: edits without asking only in the session folder, outside it the user is asked
+        allowed = runner::scope_edits(&allowed, &cwd);
         let spec = AgentSpec {
             project_id: project.id.clone(),
             job_id: job.id.clone(),
@@ -2920,6 +2918,11 @@ mod tests {
         let log = std::fs::read_to_string(&h.log).unwrap();
         assert_eq!(log.lines().last(), Some("resume=s-SF-1-2"), "{log}");
         assert_eq!(j.sessions.last().and_then(|s| s.task_key.as_deref()), Some("SF-1-2"));
+        // the resumed session has the same limits for edits as a new one
+        let args = args_log(&h);
+        let resumed = args.split("--- end args ---").find(|a| a.contains("--resume s-SF-1-2")).expect("resumed session");
+        assert!(resumed.contains("Edit(//"), "{resumed}");
+        assert_scoped(&h, &args);
     }
 
     /// Answered while the agent's turn still runs: the answer reaches the same session when the turn ends
@@ -3759,6 +3762,8 @@ mod tests {
         // the node's allowed commands do not go into --allowedTools (the permission tool decides)
         assert!(chain.contains("mcp__sf__permission") && !chain.contains("Bash(make deploy:*)"), "{chain}");
         assert!(!chain.contains(" Task "), "{chain}");
+        assert!(chain.contains("Edit(//"), "{chain}");
+        assert_scoped(&h, chain);
         let step = tr!("Zincir adımı başladı: 'p'", "Chain step started: 'p'");
         assert!(j.events.iter().any(|e| e.text == step), "{:?}", j.events.iter().map(|e| &e.text).collect::<Vec<_>>());
     }
@@ -5007,6 +5012,19 @@ mod tests {
         h.state.orch.stop(&job.id).await;
     }
 
+    /// Every session of this log that may edit: only in the slot, with both forms of its path, never the bare tool
+    fn assert_scoped(h: &Harness, args: &str) {
+        let slot = h.dir.path().join("proj/.worktrees/a");
+        let real = std::fs::canonicalize(&slot).unwrap();
+        for a in args.split("--- end args ---").filter(|a| a.contains("--allowedTools Read ")) {
+            let allowed = a.split("--allowedTools ").nth(1).unwrap().split(" --").next().unwrap();
+            for tool in ["Edit", "Write"] {
+                assert!(!allowed.split_whitespace().any(|w| w == tool), "{allowed}");
+                assert!([&slot, &real].iter().all(|p| allowed.contains(&format!("{tool}(/{}/**)", p.display()))), "{allowed}");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn contain_off_keeps_allowlist_and_no_disallowed() {
         let h = harness_with("hold", |_, p, _| {
@@ -5021,7 +5039,8 @@ mod tests {
         assert!(t.bases.is_empty() && t.snapshot.is_none() && t.session_started, "contain off: nothing recorded: {t:?}");
         assert_eq!(args.matches("--disallowedTools").count(), 1, "{args}");
         assert!(!args.contains("Edit(.github/**)"), "{args}");
-        assert!(args.contains("--allowedTools Read Edit Write"), "{args}");
+        // without containment edits are still only free in the slot
+        assert_scoped(&h, &args);
         h.state.orch.stop(&job.id).await;
     }
 

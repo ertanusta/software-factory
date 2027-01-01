@@ -3,7 +3,7 @@ use super::*;
 /// A slot with the files of several kinds of projects, a nested git folder and links that lead out
 fn slot(dir: &Path) -> Slot {
     let dir = std::fs::canonicalize(dir).unwrap();
-    for d in ["web/src", "web/out", "server/src", "scripts", "cmd/deploy", "cmd/app", "vendor/bin", "vendor/lib/.git", "links", "node_modules/.bin", "node_modules/typescript/bin", ".venv/bin", "tests"] {
+    for d in ["web/src", "web/out", "server/src", "scripts", "cmd/deploy", "cmd/app", "vendor/bin", "vendor/lib/.git", "old/a/b/.git", "links", "node_modules/.bin", "node_modules/typescript/bin", ".venv/bin", "tests"] {
         std::fs::create_dir_all(dir.join(d)).unwrap();
     }
     for f in [
@@ -12,15 +12,17 @@ fn slot(dir: &Path) -> Slot {
     ] {
         std::fs::write(dir.join(f), "").unwrap();
     }
-    std::fs::write(dir.join("package.json"), r#"{"scripts":{"build":"x"}}"#).unwrap();
+    std::fs::write(dir.join("package.json"), r#"{"scripts":{"build":"x","lint":"x","test":"x"}}"#).unwrap();
+    std::fs::write(dir.join("web/package.json"), r#"{"scripts":{"test":"x","test:unit":"x"}}"#).unwrap();
+    std::fs::write(dir.join(".venv/pyvenv.cfg"), "").unwrap();
     for tool in ["vitest", "vite", "rollup", "eslint"] {
         std::fs::write(dir.join("node_modules/.bin").join(tool), "").unwrap();
     }
     for (to, link) in [("../typescript/bin/tsc", "node_modules/.bin/tsc"), ("/etc", "out"), ("/etc", "links/out"), ("/etc", "web/link"), ("manage.py", "tool.py"), ("/usr/bin/true", "scripts/helper.sh")] {
         std::os::unix::fs::symlink(to, dir.join(link)).unwrap();
     }
-    let repo = Repo { dir: dir.clone(), branch: Some("sf/sf-1".into()), protected: vec!["main".into()], config: vec![("remote.origin.url".into(), "git@example.com:a/b.git".into())] };
-    Slot { dir, push_branch: Some("sf/sf-1".into()), repos: vec![repo] }
+    let repo = Repo { dir: dir.clone(), branch: Some("sf/sf-1".into()), protected: vec!["main".into()], config: vec![("remote.origin.url".into(), "git@example.com:a/b.git".into())], committed: PROJECT_FILES.iter().map(|f| dir.join(f)).collect() };
+    Slot { dir, push_branch: Some("sf/sf-1".into()), repos: vec![repo], active_env: false }
 }
 
 fn all(s: &Slot, allowed: bool, cmds: &[&str]) {
@@ -32,7 +34,7 @@ fn all(s: &Slot, allowed: bool, cmds: &[&str]) {
 #[test]
 fn the_table_is_well_formed() {
     const KINDS: &[&str] = &[
-        "text", "num", "name", "list", "task", "gradle", "goal", "ws", "pkg", "crate", "pypi", "vendor", "lines", "remote", "dir", "file", "test", "arg", "gorun", "read", "path", "git", "rev", "out", "gitout", "named",
+        "text", "num", "name", "list", "task", "gradle", "goal", "ws", "pkg", "crate", "pypi", "vendor", "lines", "remote", "dir", "file", "test", "arg", "gorun", "read", "path", "git", "rev", "out", "gitout", "named", "mode",
     ];
     let mut keys = vec![];
     for (key, columns) in rows() {
@@ -132,8 +134,8 @@ fn text_the_shells_may_read_differently_is_asked() {
     let s = slot(d.path());
     all(&s, false, &[
         "", "echo $HOME", "echo \"$HOME\"", "echo `ls`", "echo \"`ls`\"", "echo a\\ b", "echo \"a\\b\"", "echo \"a!b\"", "echo {a,b}", "echo ~", "echo =ls", "echo --x==ls", "echo a:=ls", "echo *", "ls ?", "ls [ab]", "(ls)", "{ ls; }", "ls &", "ls & ls", "ls |& cat", "ls && ", "&& ls", "ls ;; ls", "ls | | cat",
-        "cat <<EOF\nx\nEOF", "cat <<< x", "cat <(ls)", "ls # x", "if true; then ls; fi", "for f in a; do ls; done", "! ls", "time ls", "f() { ls; }", "A=1", "CI=1 npm test", "export CI=1", "echo \"a", "echo \"a\"b", "echo a\"b\"", "echo \"a\"\"b\"", "echo 'a''b'", "echo x>a.txt", "echo x >| a.txt", "echo x >! a.txt", "echo x 3> a.txt", "echo x >& a.txt", "echo 1>&2",
-        "echo ç", "echo a\u{a0}b", "echo \"a\u{202e}b\"", "ls\r web", "\"ls\"", "l\"s\"", "npm test \\\n --x", "git commit -m \"a\nb\"", "> a.txt", "[ -f a.ts ]", "test -f a.ts",
+        "cat <<EOF\nx\nEOF", "cat <<< x", "cat <(ls)", "ls # x", "if true; then ls; fi", "for f in a; do ls; done", "! ls", "time ls", "f() { ls; }", "A=1", "export CI=1", "echo \"a", "echo \"a\"b", "echo a\"b\"", "echo \"a\"\"b\"", "echo 'a''b'", "echo x>a.txt", "echo x >| a.txt", "echo x >! a.txt", "echo x 3> a.txt", "echo x >& a.txt", "echo 1>&2",
+        "echo ç", "echo a\u{a0}b", "echo \"a\u{202e}b\"", "ls\r web", "\"ls\"", "l\"s\"", "npm test \\\n --x", "git commit -m \"a\nb\"", "> a.txt",
     ]);
 }
 
@@ -157,6 +159,98 @@ fn what_is_not_in_the_table_is_asked() {
         "docker run -v /:/h x", "docker push x", "docker compose down -v", "docker compose run app ls", "docker compose -f out/x up", "docker compose -f gone.yml up", "docker compose exec app sudo ls", "docker compose exec db rm -rf data", "docker compose exec app git push", "docker compose exec app ./scripts/check.sh", "docker compose exec app sh -c x", "docker compose -p x up", "docker compose up -v /:/x",
     ]);
     all(&s, true, &["npm run product", "npm run preset", "npm run dropdown"]);
+}
+
+#[test]
+fn yarn_and_pnpm_run_only_scripts_of_the_project() {
+    let d = tempfile::tempdir().unwrap();
+    let s = slot(d.path());
+    all(&s, true, &["yarn run build", "yarn lint", "yarn test", "pnpm run lint", "pnpm test", "cd web && yarn run test:unit", "cd web/src && yarn run test"]);
+    all(&s, false, &[
+        "yarn run concurrently \"sudo ls\"", "pnpm run concurrently \"sudo ls\"", "yarn run vercel", "yarn run eslint", "yarn dev", "pnpm start", "cd web && yarn build", "cd web && pnpm run build", "git stash && yarn run build",
+    ]);
+    std::fs::write(s.dir.join("package.json"), "").unwrap();
+    all(&s, false, &["yarn test", "pnpm test", "yarn build", "pnpm run build"]);
+}
+
+#[test]
+fn python_packages_go_into_an_environment_of_the_slot() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = slot(d.path());
+    all(&s, true, &["uv pip install requests", "cd web && uv pip install requests", "poetry install", "uv sync"]);
+    assert!(check("uv pip install requests", &s).unwrap().contains("unset VIRTUAL_ENV "));
+    assert!(!check("npm test", &s).unwrap().contains("VIRTUAL_ENV"));
+    all(&s, false, &["rm -rf .venv && uv pip install requests", "git stash -u && uv pip install requests"]);
+    // the environment that was active when Software Factory started
+    s.active_env = true;
+    all(&s, false, &["poetry install", "poetry add httpx"]);
+    all(&s, true, &["uv pip install requests"]);
+    // none in the slot, or one that leads out
+    std::fs::rename(s.dir.join(".venv"), d.path().join("gone")).unwrap();
+    all(&s, false, &["uv pip install requests", "cd web && uv pip install requests"]);
+    let other = tempfile::tempdir().unwrap();
+    std::fs::write(other.path().join("pyvenv.cfg"), "").unwrap();
+    std::os::unix::fs::symlink(other.path(), s.dir.join(".venv")).unwrap();
+    all(&s, false, &["uv pip install requests"]);
+}
+
+#[test]
+fn nothing_is_written_after_a_program_that_may_make_links() {
+    let d = tempfile::tempdir().unwrap();
+    let s = slot(d.path());
+    all(&s, false, &["python3 -m venv v && cp a.ts v/bin/python", "uv sync && echo x > .venv/bin/python", "npm ci && touch web/x", "npm test; rm -rf dist", "npm ci && npm test | tee out.txt", "git commit -m x && touch x"]);
+    all(&s, true, &["npm ci && npm test", "mkdir -p x && touch x/a.ts", "git add a && git commit -m x", "npm run build && ls dist", "npm run build && cat web/a.ts | head -5", "npm test | tee out.txt", "git stash list && touch x", "git stash show && rm -rf dist"]);
+}
+
+#[test]
+fn files_that_an_earlier_command_takes_away_do_not_count() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = slot(d.path());
+    all(&s, true, &["git stash -u && npm ci", "git stash list && npm ci"]);
+    s.repos[0].committed.clear();
+    all(&s, false, &["git stash -u && npm ci", "git stash && cargo test", "git stash push -u && uv sync"]);
+    all(&s, true, &["git stash list && npm ci"]);
+}
+
+#[test]
+fn folders_with_a_repository_are_not_removed() {
+    let d = tempfile::tempdir().unwrap();
+    let s = slot(d.path());
+    all(&s, false, &["rm -rf vendor/lib", "rm -rf vendor", "rm -rf old", "rm -rf dist old/a", "cd vendor && rm -rf lib", "git rm -rf vendor"]);
+    all(&s, true, &["rm -rf web/out", "rm -rf node_modules dist"]);
+}
+
+#[test]
+fn more_names_that_publish_or_change_servers() {
+    let d = tempfile::tempdir().unwrap();
+    let s = slot(d.path());
+    for n in ["ship", "ship:all", "vercel", "netlify", "terraform", "infra", "nuke", "teardown", "apply", "go-live", "db:down", "stackDown"] {
+        all(&s, false, &[&format!("npm run {n}"), &format!("make {n}")]);
+    }
+    all(&s, true, &["npm run download", "npm run delivery", "npm run countdown"]);
+}
+
+#[test]
+fn everyday_syntax_passes_without_a_way_out() {
+    let d = tempfile::tempdir().unwrap();
+    let s = slot(d.path());
+    all(&s, true, &[
+        "git diff HEAD~1", "git diff HEAD~2..HEAD~1 -- web/src", "git show HEAD~1:web/a.ts", "grep -rn 'foo\\|bar' web", "rg '\\bfoo\\(' web", "CI=1 npm test", "NODE_ENV=test CI=true npm test", "RUST_BACKTRACE=1 cargo test", "FORCE_COLOR=0 npm run build", "cd web && CI=1 npm test",
+        "npm test; echo $?", "npm test; echo exit=$?", "npm test; echo \"exit: $?\"", "npm run lint -- --max-warnings=0", "cut -d, -f.1 a.ts", "test -f a.ts && ls", "[ -d web ] && ls web", "[ -e a.ts ] || npm ci", "sed -n \"1,5p;9p\" a.ts", "chmod +x scripts/check.sh", "git stash list",
+    ]);
+    all(&s, false, &[
+        // `~` only between letters or digits, and not for files that are written
+        "ls ~", "ls ~/x", "cat ~root/x", "git diff ~1", "git diff a/~1", "echo x > a~1", "rm a~1", "cat a~1", "echo a~1", "git diff HEAD~/../../x",
+        // the backslash only in single quotes and only as text
+        "grep \"a\\|b\" web", "grep a\\b web", "cat 'a\\b'", "rm 'a\\b'", "echo 'a\\b'", "touch 'a\\b'", "'l\\s'",
+        // other variables and values
+        "PATH=x npm test", "NODE_OPTIONS=x npm test", "CI= npm test", "CI=$HOME npm test", "CI=a/b npm test", "CI=\"1\" npm test", "CI=1", "CI=1 sudo ls", "CI=1 cd web && ls", "timeout 5 CI=1 npm test", "NODE_ENV=production npm run build", "NODE_ENV=prod npm test", "env CI=1 npm test",
+        // `$?` only as it is and only for echo
+        "echo $?x", "echo $?[1]", "echo \"$?[1]\"", "echo \"$?:h\"", "echo $$", "echo $1", "echo ${?}", "cat $?", "touch a$?", "rm \"$?\"", "npm run $?", "grep $? a.ts", "$?",
+        "test -f /etc/hosts", "test -f a.ts -o -f b", "test a = b", "test -x a.ts", "[ -f a.ts", "[ -f ../x ]", "[ -f a.ts ] ]", "[[ -f a.ts ]]",
+        "sed -n \"1p;w x\" a.ts", "sed -n \"1p;1e\" a.ts", "sed -n \"1p;\" a.ts",
+        "chmod 777 a.ts", "chmod -R +x web", "chmod +x web", "chmod +x package.json", "chmod +x out/x", "chmod +x .git/hooks/x", "chmod +x links/out", "chmod +s a.ts",
+    ]);
 }
 
 #[test]

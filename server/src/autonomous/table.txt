@@ -10,7 +10,7 @@
 # Arguments: KIND  one     KIND?  at most one     KIND*  any number     KIND+  at least one
 # The kinds are in `command.rs` (`Checker::value`). `@name` inserts a group of options:
 @gitread = --stat --name-only --name-status --numstat --shortstat --oneline --no-color --color?name --graph --all --decorate?name --abbrev-commit --no-patch -p --patch -w --follow --reverse --first-parent --no-merges --merges -n~num -# -U~num --unified?num --max-count?num --since?text --until?text --author?text --grep?text --format?text --pretty?text --word-diff?name
-@script = --run --ci --coverage --no-coverage --watch?name --watchAll?name --silent --verbose --bail?num --reporter=name -t=arg --testNamePattern=arg --grep=arg --project=name --fix --check -u --update --headed --passWithNoTests --runInBand
+@script = --max-warnings=num --run --ci --coverage --no-coverage --watch?name --watchAll?name --silent --verbose --bail?num --reporter=name -t=arg --testNamePattern=arg --grep=arg --project=name --fix --check -u --update --headed --passWithNoTests --runInBand
 @npm = -s --silent --if-present --no-fund --no-audit --prefer-offline --legacy-peer-deps --ignore-scripts --loglevel=name -w=ws --workspace=ws --workspaces --prefix=dir
 @save = -D --save-dev -E --save-exact --no-save -P --save-prod
 @cargo = --release -r -q --quiet -v --verbose --all-features --no-default-features --lib --bins --tests --benches --examples --all-targets --workspace --all --locked --offline --frozen -p=task --package=task --bin=task --example=task --test=name --bench=name --features=list -F=list -j~num --jobs=num --profile=name --exclude=name --color=name --message-format=name --manifest-path=path
@@ -23,7 +23,7 @@ cat | -[nbs] | read*
 head,tail | -# -n~num -c~num -q | read*
 wc | -[lwcm] | read*
 sort | -[nrufhV] -k~list | read*
-uniq | -[cdui] | read?
+uniq | -[cdui] | path?
 cut | -d~text -f~list -c~list | read*
 tr | -[cds] | text+
 grep | -[rnilLvEFGwcohHqsxaI] -A~num -B~num -C~num -m~num --include=text --exclude=text --exclude-dir=text --color?name | text read*
@@ -48,6 +48,7 @@ mv | -[fvn] | out+ out
 rm | -[rRfv] | out+
 rmdir | | out+
 tee | -a | out+
+chmod | | mode named+
 
 git status | -s -b -sb --short --branch --porcelain?name --ignored --untracked-files?name | git* | | git*
 git diff | @gitread --cached --staged --check --exit-code --quiet | rev* | | git*

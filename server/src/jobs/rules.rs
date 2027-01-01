@@ -698,7 +698,12 @@ pub fn apply(job: &mut Job, action: Action, pipeline: &PipelineSettings) -> Resu
             }
             // The "Waiting for: …" note only means something while waiting
             job.note.clear();
+            let rounds = job.fix_rounds;
             route(job, &n, &target, check.passed, pipeline);
+            // Without a fix round no taint and no audit covers the text, but it stays in the record of the check
+            if job.fix_rounds == rounds && !crate::autonomous::all_trusted(&check.feedback) {
+                job.unverified_text = Some(true);
+            }
         }
         Action::GuardrailHold { node, audit } => {
             if job.stage != Stage::Chain || job.state != S::Running || job.chain_node.as_deref() != Some(node.as_str()) || job.guardrail.is_some() {
@@ -1689,6 +1694,23 @@ mod tests {
         apply(&mut j, a, &p).unwrap();
         assert_eq!((j.stage, j.state), (Stage::Chain, JobState::Blocked));
         assert!(j.note.contains("3/3"), "{}", j.note);
+    }
+
+    #[test]
+    fn wait_result_marks_unverified_text_that_opens_no_fix_round() {
+        use crate::integrations::Trust;
+        let run = |target: chain::Target, trust: Trust| {
+            let mut j = at_wait();
+            let mut n = note("n1");
+            n.trust = trust;
+            n.label = crate::guardrails::model::ScreenLabel::Ok;
+            let input = crate::jobs::gate::GateInput { passed: false, report: "PR state: closed".into(), failures: vec!["x".into()], untested: vec![], feedback: vec![n] };
+            apply(&mut j, wait_result("w", target, "closed", "fp", input), &pr_chain()).unwrap();
+            (j.state, j.unverified_text)
+        };
+        assert_eq!(run(chain::Target::Stop, Trust::Unknown), (JobState::Blocked, Some(true)));
+        assert_eq!(run(chain::Target::Next, Trust::Unknown).1, Some(true));
+        assert_ne!(run(chain::Target::Stop, Trust::Trusted).1, Some(true));
     }
 
     #[test]
