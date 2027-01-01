@@ -17,8 +17,10 @@ const last = computed<CheckRun | null>(() => checks.value[checks.value.length - 
 const previous = computed(() => checks.value.slice(0, -1).reverse())
 const canRework = computed(() => props.job.stage === 'test' && canReworkJob(props.job))
 const waiting = computed(() => untestedItems(props.job).length > 0)
-const label = (c: CheckRun) => [c.passed ? t('jobs.test.passed') : t('jobs.test.failed'), ...(c.untested?.length ? [t('jobs.test.untestedShort', { n: c.untested.length })] : [])].join(' · ')
-const badge = (c: CheckRun) => (c.passed && c.untested?.length ? 'bg-warning/15 text-warning' : c.passed ? 'bg-success/15 text-success' : 'bg-destructive/15 text-destructive')
+/** Nothing failed, but something was not tried: neither passed nor failed */
+const open = (c: CheckRun) => !c.failures.length && !!c.untested?.length
+const label = (c: CheckRun) => [open(c) ? t('jobs.test.noFailures') : c.passed ? t('jobs.test.passed') : t('jobs.test.failed'), ...(c.untested?.length ? [t('jobs.test.untestedShort', { n: c.untested.length })] : [])].join(' · ')
+const badge = (c: CheckRun) => (open(c) ? 'bg-warning/15 text-warning' : c.passed ? 'bg-success/15 text-success' : 'bg-destructive/15 text-destructive')
 </script>
 
 <template>

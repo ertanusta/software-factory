@@ -1171,7 +1171,7 @@ export default {
     tabs: { details: 'Ayrıntılar', analysis: 'Analiz', chat: 'Sohbet', browser: 'Uygulama', diff: 'Değişiklikler', summary: 'Özet', plan: 'Plan', test: 'Test', chain: 'Zincir', events: 'Olay geçmişi' },
     chain: {
       passed: 'Geçti',
-      failed: 'Kaldı',
+      failed: 'Başarısız',
       current: 'şu an',
       round: 'tur {n}',
       retry: 'Tekrar dene',
@@ -1210,7 +1210,8 @@ export default {
     },
     test: {
       passed: 'Geçti',
-      failed: 'Kaldı',
+      failed: 'Başarısız',
+      noFailures: 'Hata yok',
       round: 'Düzeltme turu {n}/{max}',
       roundShort: 'tur {n}',
       rework: 'Geliştirmeye al',

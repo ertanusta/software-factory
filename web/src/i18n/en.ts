@@ -1213,6 +1213,7 @@ const en: typeof tr = {
     test: {
       passed: 'Passed',
       failed: 'Failed',
+      noFailures: 'No failures',
       round: 'Fix round {n}/{max}',
       roundShort: 'round {n}',
       rework: 'Send to development',

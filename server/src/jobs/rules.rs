@@ -106,7 +106,7 @@ fn advance(job: &mut Job, to: Stage, pipeline: &PipelineSettings) {
 /// The request text is needed before any stage can start
 pub fn check_request(r: &Requirement) -> Result<(), RuleError> {
     if r.text.trim().is_empty() {
-        return Err(RuleError::Invalid(err_tr!("Başlatmadan önce isteri yazın", "Write the requirement before starting the job")));
+        return Err(RuleError::Invalid(err_tr!("Başlatmadan önce isteri yaz", "Write the requirement before starting the job")));
     }
     Ok(())
 }
@@ -589,7 +589,7 @@ pub fn apply(job: &mut Job, action: Action, pipeline: &PipelineSettings) -> Resu
                 gate::Outcome::Hold | gate::Outcome::Advance => {
                     let n = check.failures.len();
                     job.state = S::Blocked;
-                    job.note = tr!("Test kaldı: {n} hata (tur {used}/{max})", "Test failed: {n} failure(s) (round {used}/{max})");
+                    job.note = tr!("Test başarısız: {n} hata (tur {used}/{max})", "Test failed: {n} failure(s) (round {used}/{max})");
                     job.push_event(job.note.clone(), EventTone::Warn);
                     if used >= max {
                         job.push_event(tr!("Düzeltme turu sınırı doldu", "Fix round limit reached"), EventTone::Warn);
@@ -831,7 +831,7 @@ fn route(job: &mut Job, n: &chain::ChainNode, target: &chain::Target, passed: bo
     use JobState as S;
     job.phase = None;
     let a = &n.name;
-    let (verdict, tone) = if passed { (tr!("geçti", "passed"), EventTone::Ok) } else { (tr!("kaldı", "failed"), EventTone::Warn) };
+    let (verdict, tone) = if passed { (tr!("geçti", "passed"), EventTone::Ok) } else { (tr!("başarısız", "failed"), EventTone::Warn) };
 
     if let chain::Target::Unsupported(_) = target {
         job.push_event(
@@ -861,7 +861,7 @@ fn route(job: &mut Job, n: &chain::ChainNode, target: &chain::Target, passed: bo
                 gate::Outcome::Rework => gate::rework(job),
                 gate::Outcome::Hold | gate::Outcome::Advance => {
                     job.state = S::Blocked;
-                    job.note = tr!("Zincir adımı kaldı: '{a}' (tur {used}/{max})", "Chain step failed: '{a}' (round {used}/{max})");
+                    job.note = tr!("Zincir adımı başarısız: '{a}' (tur {used}/{max})", "Chain step failed: '{a}' (round {used}/{max})");
                     job.push_event(job.note.clone(), EventTone::Warn);
                     if used >= max {
                         job.push_event(tr!("Düzeltme turu sınırı doldu", "Fix round limit reached"), EventTone::Warn);
