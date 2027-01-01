@@ -7,6 +7,7 @@ import { t, type Locale } from '@/i18n'
 import { appState, updateSettings } from '@/stores/app'
 import AppShell from '@/components/layout/AppShell.vue'
 import MemoryModelsCard from '@/components/settings/MemoryModelsCard.vue'
+import NotificationsCard from '@/components/settings/NotificationsCard.vue'
 import UpdateCard from '@/components/settings/UpdateCard.vue'
 
 const languages: { code: Locale; label: string; native: string }[] = [
@@ -57,6 +58,7 @@ async function choose(code: Locale) {
         <p class="mt-2.5 text-[11px] text-muted-foreground">{{ t('appSettings.languageNote') }}</p>
       </section>
 
+      <NotificationsCard />
       <MemoryModelsCard />
       <UpdateCard />
     </div>

@@ -28,6 +28,16 @@ const en: typeof tr = {
     languageSaved: 'Language updated',
     languageNote: 'Existing PROJECT.md documents switch to the selected language on the next analysis.',
   },
+  notify: {
+    title: 'Browser notifications',
+    hint: 'Shown while you are in another tab or window, when a job asks something, waits for approval, stops or finishes. Applies to this browser.',
+    denied: 'The browser blocks notifications for this page. Allow them in the site settings of the address bar, then reload.',
+    unsupported: 'This browser does not support notifications.',
+    kinds: {
+      permission: 'asks for permission', question: 'has a question', approval: 'waits for approval', quarantine: 'held a comment',
+      blocked: 'stopped', failed: 'failed', done: 'is done',
+    },
+  },
   update: {
     title: 'Updates',
     current: 'Installed version: {v}',

@@ -26,6 +26,16 @@ export default {
     languageSaved: 'Dil güncellendi',
     languageNote: 'Mevcut PROJECT.md belgeleri yeniden incelemede seçili dile çevrilir.',
   },
+  notify: {
+    title: 'Tarayıcı bildirimleri',
+    hint: 'Başka bir sekme ya da penceredeyken iş soru sorunca, onay bekleyince, durunca veya bitince gösterilir. Bu tarayıcı için geçerlidir.',
+    denied: 'Tarayıcı bu sayfanın bildirimlerini engelliyor. Adres çubuğundaki site ayarlarından izin verip sayfayı yenile.',
+    unsupported: 'Bu tarayıcı bildirimleri desteklemiyor.',
+    kinds: {
+      permission: 'izin istiyor', question: 'soru sordu', approval: 'onay bekliyor', quarantine: 'yorum bekletiyor',
+      blocked: 'durdu', failed: 'başarısız oldu', done: 'bitti',
+    },
+  },
   update: {
     title: 'Güncelleme',
     current: 'Kurulu sürüm: {v}',

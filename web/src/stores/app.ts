@@ -3,6 +3,7 @@ import { api, type AppSettings, type HomeInfo, type Project } from '@/api'
 import { setLocale } from '@/i18n'
 import { loadModels, setCatalog } from '@/lib/models'
 import { jobsState, openProject, pushTranscript, upsertJob } from '@/stores/jobs'
+import { syncAttention, trackJob } from '@/stores/notify'
 
 /** Small, dependency-free global state. Can move to Pinia as it grows. */
 export const appState = reactive({
@@ -29,17 +30,18 @@ export async function loadApp(force = false) {
     appState.projects = projects
     appState.offline = false
     loadModels().catch(() => {})
+    syncAttention()
   } catch {
     appState.offline = true
   }
   appState.loaded = true
   // So server-side changes like analysis progress arrive live
   unsubscribe ??= api.subscribe(upsertProject, () => {
-    refreshProjects().catch(() => {})
+    refreshProjects().catch(() => {}).then(syncAttention)
     loadModels().catch(() => {})
     // The open project's state is fully refreshed, for job/slot changes missed while disconnected
     if (jobsState.projectId) openProject(jobsState.projectId).catch(() => {})
-  }, upsertJob, pushTranscript, setCatalog)
+  }, (j) => { upsertJob(j); trackJob(j) }, pushTranscript, setCatalog)
 }
 
 export function upsertProject(p: Project) {

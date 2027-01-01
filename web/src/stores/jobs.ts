@@ -1,5 +1,6 @@
 import { reactive } from 'vue'
 import { api, type Job, type SlotView, type TranscriptItem } from '@/api'
+import { forgetJob } from '@/stores/notify'
 
 /** Per-project job/slot state; kept current over SSE. Reset on switching projects. */
 export const jobsState = reactive({
@@ -58,6 +59,7 @@ export function upsertJob(j: Job) {
 export function removeJob(jobId: string) {
   jobsState.jobs = jobsState.jobs.filter(j => j.id !== jobId)
   delete jobsState.transcripts[jobId]
+  forgetJob(jobId)
   scheduleSlots()
 }
 
