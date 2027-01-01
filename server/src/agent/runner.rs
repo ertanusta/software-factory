@@ -14,6 +14,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{mpsc, Notify};
 
+use crate::agent::orphans;
 use crate::agent::prompts::AgentStage;
 use crate::agent::transcript::{TranscriptItem, Transcripts};
 use crate::analysis::{describe_tool, parse_usage};
@@ -487,6 +488,9 @@ pub async fn spawn(state: &AppState, spec: AgentSpec, events: mpsc::Sender<(Stri
         job_id: spec.job_id.clone(),
         activity: Arc::new(Mutex::new(Instant::now())),
     };
+    if let Some(pid) = pid {
+        orphans::remember(&state.data_dir, pid).await;
+    }
     handle.send_as(&spec.first_message, !spec.first_from_user).await;
 
     let stderr_task = tokio::spawn(async move {
@@ -521,6 +525,9 @@ pub async fn spawn(state: &AppState, spec: AgentSpec, events: mpsc::Sender<(Stri
                 child.wait().await.ok()
             }
         };
+        if let Some(pid) = pid {
+            orphans::forget(&supervised.data_dir, pid).await;
+        }
         // Let the remaining stdout lines be processed (so the last `result` is not lost)
         let _ = tokio::time::timeout(Duration::from_secs(3), reader).await;
         let tail = tokio::time::timeout(Duration::from_secs(1), stderr_task).await.ok().and_then(Result::ok).unwrap_or_default();
@@ -677,6 +684,8 @@ async fn read_stdout(
                                 s.context_tokens = context_tokens;
                             }
                         }
+                        // It got through a turn: after another restart it may continue again
+                        j.auto_resumed = false;
                         if delta > 0.0 {
                             j.cost_usd = Some(j.cost_usd.unwrap_or(0.0) + delta);
                         }

@@ -727,6 +727,8 @@ const en: typeof tr = {
       extraProtected: 'Extra protected paths',
       extraProtectedHint: 'One pattern per line (e.g. deploy/**), added to the built-in list.',
     },
+    resumeAfterRestart: 'Continue after a restart',
+    resumeAfterRestartHint: 'When the server restarts, running jobs continue their session and open questions keep waiting. Rounds started by outside comments and script or merge steps still wait for you.',
     forwardUnverified: 'Unverified external comments',
     forwardUnverifiedHint: 'Forward external comments whose author cannot be verified (e.g. Jira) to the fix task — inside the data block. When off, only the number of skipped comments is noted.',
     testPhase: 'Task test',

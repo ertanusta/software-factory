@@ -725,6 +725,8 @@ export default {
       extraProtected: 'Ek korunan yollar',
       extraProtectedHint: 'Satır başına bir desen (ör. deploy/**); yerleşik listeye eklenir.',
     },
+    resumeAfterRestart: 'Yeniden başlatınca devam et',
+    resumeAfterRestartHint: 'Sunucu yeniden başlayınca çalışan işler oturumunu sürdürür, açık sorular beklemeye devam eder. Dış yorumla başlayan turlar ile betik ve birleştirme adımları yine seni bekler.',
     forwardUnverified: 'Doğrulanamayan dış yorumlar',
     forwardUnverifiedHint: 'Yazarı doğrulanamayan dış yorumlar (ör. Jira) düzeltme parçasına aktarılsın — veri bloğu içinde. Kapalıyken yalnız atlanan yorum sayısı yazılır.',
     testPhase: 'Parça testi',

@@ -845,6 +845,8 @@ export interface PipelineSettings {
   chain: ChainNode[]
   /** Forward external comments with unverified authors to Wait's fix task (inside a data block) */
   forwardUnverifiedFeedback: boolean
+  /** Jobs interrupted by a server restart continue by themselves */
+  resumeAfterRestart?: boolean
   /** Agent guardrails (may be absent in old projects → default) */
   guardrails?: GuardrailSettings
   /** Computed by the server: commands of Prompt nodes with restricted permission (read only) */

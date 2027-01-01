@@ -231,6 +231,25 @@ async function save() {
         </li>
         <li class="row">
           <span class="row-text">
+            <span class="row-title">{{ t('pipeline.resumeAfterRestart') }}</span>
+            <span class="field-hint">{{ t('pipeline.resumeAfterRestartHint') }}</span>
+          </span>
+          <span class="row-control">
+            <button
+              type="button"
+              role="switch"
+              :aria-checked="!!form.resumeAfterRestart"
+              :aria-label="t('pipeline.resumeAfterRestart')"
+              class="flex h-4 w-7 shrink-0 items-center rounded-full p-0.5 transition-colors"
+              :class="form.resumeAfterRestart ? 'bg-primary' : 'bg-muted'"
+              @click="form.resumeAfterRestart = !form.resumeAfterRestart"
+            >
+              <span class="size-3 rounded-full bg-background shadow transition-transform" :class="form.resumeAfterRestart && 'translate-x-3'" />
+            </button>
+          </span>
+        </li>
+        <li class="row">
+          <span class="row-text">
             <span class="row-title">{{ t('pipeline.forwardUnverified') }}</span>
             <span class="field-hint">{{ t('pipeline.forwardUnverifiedHint') }}</span>
           </span>

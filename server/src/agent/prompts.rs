@@ -389,6 +389,11 @@ pub fn limit_reset() -> &'static str {
     "The Claude usage limit has reset. Continue the work exactly where you left off."
 }
 
+/// Sent when a job continues in its session after the server restarted.
+pub fn server_restarted() -> &'static str {
+    "The Software Factory server restarted and interrupted you. Your last command or edit may be incomplete, and apps you started are no longer running. Check the current state of the files, then continue the work where you left off."
+}
+
 /// A message the user typed in chat while there was no session is added to the first message.
 pub fn user_message(text: &str) -> String {
     format!("Message from the user:\n{text}")

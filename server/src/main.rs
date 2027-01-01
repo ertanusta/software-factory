@@ -143,6 +143,7 @@ async fn main() -> anyhow::Result<()> {
         state.orch.set_memory_interval(std::time::Duration::from_secs(secs));
     }
     state.memory.local().reap_orphans();
+    agent::orphans::reap(&data_dir).await;
     state.orch.start(state.clone());
     human::init(port);
     let mut app = api::router(state);

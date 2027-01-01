@@ -138,8 +138,12 @@ pub fn apply(job: &mut Job, action: Action, pipeline: &PipelineSettings) -> Resu
                 return Err(RuleError::Conflict(err_tr!("Bekle adımı slotla başlatılmaz", "A wait step does not run in a slot")));
             }
             job.state = S::Running;
-            job.phase = (job.stage == Stage::Development).then_some(Phase::Dev);
             job.note.clear();
+            if std::mem::take(&mut job.resume_session) {
+                job.push_event(tr!("Sunucu yeniden başladıktan sonra sürdürüldü", "Continued after the server restart"), EventTone::Info);
+                return Ok(());
+            }
+            job.phase = (job.stage == Stage::Development).then_some(Phase::Dev);
             // Every node in the chain begins with Start: "Chain started" only on the first node (on entry)
             let later_node = job.stage == Stage::Chain && pipeline.chain.first().map(|n| n.id.as_str()) != job.chain_node.as_deref();
             if !later_node {
@@ -275,6 +279,7 @@ pub fn apply(job: &mut Job, action: Action, pipeline: &PipelineSettings) -> Resu
                 return Err(RuleError::Conflict(err_tr!("Tamamlanan iş durdurulamaz", "A finished job cannot be blocked")));
             }
             job.state = S::Blocked;
+            job.resume_session = false;
             job.push_event(tr!("Durdu: {reason}", "Blocked: {reason}"), EventTone::Warn);
             job.note = reason;
         }

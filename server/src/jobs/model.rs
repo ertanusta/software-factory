@@ -363,6 +363,15 @@ pub struct Job {
     /// these tips (used once)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push_heads: Option<Vec<BranchBase>>,
+    /// State the job was in when the previous server run ended (`Running` / `Question`); only in memory
+    #[serde(skip)]
+    pub interrupted: Option<JobState>,
+    /// The next start continues the last session instead of opening a new one
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resume_session: bool,
+    /// Continued by itself after a restart and has not finished a turn since: not done twice in a row
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_resumed: bool,
 }
 
 /// Fork point of the job's branch in one repo
@@ -571,6 +580,9 @@ impl Job {
             screen_cache: None,
             audited_tasks: 0,
             push_heads: None,
+            interrupted: None,
+            resume_session: false,
+            auto_resumed: false,
         }
     }
 
@@ -619,6 +631,8 @@ pub struct PipelineSettings {
     /// If the session context exceeds this after answers, a fresh session is opened with a handoff note
     /// (0 = off)
     pub handoff_context_tokens: u32,
+    /// Jobs interrupted by a server restart continue by themselves
+    pub resume_after_restart: bool,
     /// User defined chain (empty = no chain)
     pub chain: Vec<ChainNode>,
     /// Whether external comments whose author cannot be verified (e.g. Jira, Bitbucket/Azure PR comments)
@@ -689,6 +703,7 @@ impl Default for PipelineSettings {
             review_enabled: true,
             test_enabled: true,
             handoff_context_tokens: 120_000,
+            resume_after_restart: false,
             chain: vec![],
             forward_unverified_feedback: false,
             memory: MemorySettings::default(),
@@ -715,6 +730,7 @@ struct PipelineSettingsWire {
     review_enabled: Option<bool>,
     test_enabled: Option<bool>,
     handoff_context_tokens: Option<u32>,
+    resume_after_restart: Option<bool>,
     chain: Option<Vec<ChainNode>>,
     forward_unverified_feedback: Option<bool>,
     memory: Option<MemorySettings>,
@@ -742,6 +758,7 @@ impl From<PipelineSettingsWire> for PipelineSettings {
             review_enabled: w.review_enabled.unwrap_or(d.review_enabled),
             test_enabled: w.test_enabled.unwrap_or(d.test_enabled),
             handoff_context_tokens: w.handoff_context_tokens.unwrap_or(d.handoff_context_tokens),
+            resume_after_restart: w.resume_after_restart.unwrap_or(d.resume_after_restart),
             chain: w.chain.unwrap_or_default(),
             forward_unverified_feedback: w.forward_unverified_feedback.unwrap_or(d.forward_unverified_feedback),
             memory: w.memory.unwrap_or_default(),

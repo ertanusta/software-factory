@@ -56,6 +56,7 @@ impl JobStore {
                 // Pending permission requests are invalid after a restart
                 j.permissions.clear();
                 if matches!(j.state, JobState::Running | JobState::Question) {
+                    j.interrupted = Some(j.state);
                     j.state = JobState::Blocked;
                     j.note = stopped.clone();
                     j.push_event(stopped.clone(), EventTone::Warn);
@@ -267,6 +268,8 @@ mod tests {
         assert_eq!(got.state, JobState::Blocked);
         assert!(!got.note.is_empty());
         assert_eq!(got.sessions[0].status, RunStatus::Failed);
+        assert_eq!(got.interrupted, Some(JobState::Running));
+        assert!(!serde_json::to_string(&got).unwrap().contains("interrupted"), "not saved: a second restart must not see it");
     }
 
     #[tokio::test]

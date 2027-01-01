@@ -315,8 +315,48 @@ impl Orchestrator {
                     crate::chain::merge::cleanup_stale(&p).await;
                 }
             }
+            me.resume_interrupted().await;
             me.kick_all().await
         });
+    }
+
+    /// Jobs that the previous server run left in the middle, in projects that want them to go on: a question
+    /// waits again, a running agent's job goes to the queue and continues its session. Left to the user:
+    /// rounds with outside text, chain steps without an agent (a script or merge may have been half done) and
+    /// a job that was interrupted again before it finished a turn.
+    async fn resume_interrupted(&self) {
+        let Some(state) = self.state() else { return };
+        for project in state.store.list().await {
+            if !project.pipeline.resume_after_restart {
+                continue;
+            }
+            for job in state.jobs.list(&project.id).await {
+                let Some(was) = job.interrupted else { continue };
+                let has_agent = job.stage != Stage::Chain || current_node(&project, &job).is_some_and(|n| matches!(n.kind, crate::jobs::chain::NodeKind::Prompt { .. }));
+                let _ = state
+                    .jobs
+                    .try_update(&project.id, &job.id, |j| {
+                        if j.state != JobState::Blocked || j.interrupted.take().is_none() || j.deleting || j.guardrail.is_some() {
+                            return Err(());
+                        }
+                        if was == JobState::Question {
+                            j.state = JobState::Question;
+                            j.note.clear();
+                            j.push_event(tr!("Soru cevabını bekliyor", "The question still waits for an answer"), EventTone::Info);
+                            return Ok(());
+                        }
+                        if j.auto_resumed || !has_agent || crate::guardrails::job_tainted(j) {
+                            return Err(());
+                        }
+                        j.state = JobState::Waiting;
+                        j.resume_session = true;
+                        j.auto_resumed = true;
+                        j.note = tr!("Kaldığı yerden sürecek", "Will continue where it left off");
+                        Ok(())
+                    })
+                    .await;
+            }
+        }
     }
 
     /// Repairs the slot worktree if it is not on the job's branch; stops the job if it cannot be repaired
@@ -575,7 +615,8 @@ impl Orchestrator {
             if desk_live >= MAX_DESK_AGENTS {
                 break;
             }
-            if self.launch(&project, j, None, None, false, false).await {
+            let (resume, first) = interrupted_plan(j, project.pipeline.handoff_context_tokens);
+            if self.launch(&project, j, resume, first, false, false).await {
                 desk_live += 1;
             }
         }
@@ -600,7 +641,8 @@ impl Orchestrator {
                     if job.stage == Stage::Chain {
                         self.start_node(&project, &job).await;
                     } else {
-                        self.launch(&project, &job, None, None, false, false).await;
+                        let (resume, first) = interrupted_plan(&job, project.pipeline.handoff_context_tokens);
+                        self.launch(&project, &job, resume, first, false, false).await;
                     }
                 }
                 Err(e) => {
@@ -982,7 +1024,10 @@ impl Orchestrator {
                 let _ = apply_action(state, &project.id, &job.id, Action::Block(reason)).await;
                 return false;
             }
-            crate::jobs::chain::NodeKind::Prompt { .. } => return self.launch(project, job, None, None, false, false).await,
+            crate::jobs::chain::NodeKind::Prompt { .. } => {
+                let (resume, first) = interrupted_plan(job, project.pipeline.handoff_context_tokens);
+                return self.launch(project, job, resume, first, false, false).await;
+            }
             // Wait does not run with a slot (`service_waits`); should not get here
             crate::jobs::chain::NodeKind::Wait { .. } => return false,
             crate::jobs::chain::NodeKind::Script { .. } | crate::jobs::chain::NodeKind::Merge { .. } | crate::jobs::chain::NodeKind::OpenPr { .. } => {}
@@ -1984,6 +2029,16 @@ fn resume_plan(job: &Job, threshold: u32, pending: String) -> (Option<String>, O
     (last.session_id.clone(), Some(pending))
 }
 
+/// Session and first message for a job that continues after a server restart; `(None, None)` starts normally
+fn interrupted_plan(job: &Job, threshold: u32) -> (Option<String>, Option<String>) {
+    // Interrupted between two tasks: the next one gets its own session
+    let between = job.stage == Stage::Development && !job.tasks.iter().any(|t| t.state == TaskState::Active);
+    if !job.resume_session || between {
+        return (None, None);
+    }
+    resume_plan(job, threshold, prompts::server_restarted().to_string())
+}
+
 /// Writes the start of the tainted round: `HEAD` of every repo in the slot worktree (if not recorded at
 /// firing) and, with `containTainted` on, a snapshot of the protected locations. If the base is already
 /// recorded, the snapshot is taken only while the worktree is still at the base (otherwise tainted
@@ -2496,6 +2551,95 @@ mod tests {
         // the queued job starts too (it also hits the limit on its first turn)
         wait_for(&h, &second.id, "second started", |j| j.state == JobState::Running).await;
         h.state.orch.stop(&second.id).await;
+    }
+
+    /// What `JobStore::load` leaves of a job that was running (or asking) when the server stopped
+    fn interrupt(j: &mut Job, was: JobState, sid: &str) {
+        let mut s = session(j.stage, None, chrono::Utc::now());
+        s.session_id = Some(sid.into());
+        s.status = crate::model::RunStatus::Failed;
+        s.task_key = j.tasks.iter().find(|t| t.state == TaskState::Active).map(|t| t.key.clone());
+        j.sessions.push(s);
+        j.state = JobState::Blocked;
+        j.interrupted = Some(was);
+    }
+
+    async fn restarted(enabled: bool) -> Harness {
+        harness_with("fresh", |_, p, _| p.pipeline.resume_after_restart = enabled).await
+    }
+
+    fn starts(h: &Harness) -> Vec<String> {
+        std::fs::read_to_string(&h.log).unwrap_or_default().lines().map(str::to_string).collect()
+    }
+
+    #[tokio::test]
+    async fn interrupted_job_continues_its_session() {
+        let h = restarted(true).await;
+        let id = fresh_job(&h, vec![tk("SF-1-1", "one", &[])]).await;
+        h.state
+            .jobs
+            .update("p1", &id, |j| {
+                j.tasks[0].state = TaskState::Active;
+                j.phase = Some(crate::jobs::model::Phase::Review);
+                interrupt(j, JobState::Running, "s-old");
+            })
+            .await
+            .unwrap();
+        h.state.orch.start(h.state.clone());
+        let j = wait_for(&h, &id, "done", |j| j.state == JobState::Done).await;
+        assert_eq!(starts(&h), vec!["resume=s-old"]);
+        assert!(!j.resume_session && j.interrupted.is_none());
+        assert!(j.events.iter().any(|e| e.text.contains("Continued after the server restart")));
+        let t = h.state.transcripts.read(&id, 50).await;
+        assert!(t.iter().any(|i| matches!(i, crate::agent::transcript::TranscriptItem::User { text, system: true, .. } if text == prompts::server_restarted())));
+        let j = wait_for(&h, &id, "turn recorded", |j| !j.auto_resumed).await;
+        assert_eq!(j.sessions.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn interrupted_question_waits_again() {
+        let h = restarted(true).await;
+        let id = fresh_job(&h, vec![tk("SF-1-1", "one", &[])]).await;
+        h.state.jobs.update("p1", &id, |j| interrupt(j, JobState::Question, "s-old")).await.unwrap();
+        h.state.orch.start(h.state.clone());
+        wait_for(&h, &id, "question", |j| j.state == JobState::Question).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(starts(&h).is_empty(), "no agent runs until the answer");
+    }
+
+    #[tokio::test]
+    async fn interrupted_job_stays_stopped_when_it_must() {
+        use crate::jobs::chain::{ChainNode, NodeKind, Target};
+        let stays = |enabled: bool, change: fn(&mut Job)| async move {
+            let h = restarted(enabled).await;
+            let chain = vec![ChainNode { id: "s".into(), name: "deploy".into(), kind: NodeKind::Script { command: "true".into(), timeout_minutes: 1 }, on_pass: Target::Next, on_fail: Target::Stop }];
+            h.state.store.update("p1", |p| p.pipeline.chain = chain).await.unwrap();
+            let id = fresh_job(&h, vec![tk("SF-1-1", "one", &[])]).await;
+            h.state
+                .jobs
+                .update("p1", &id, |j| {
+                    j.tasks[0].state = TaskState::Active;
+                    interrupt(j, JobState::Running, "s-old");
+                    change(j);
+                })
+                .await
+                .unwrap();
+            h.state.orch.start(h.state.clone());
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            starts(&h).is_empty() && h.state.jobs.get("p1", &id).await.unwrap().state == JobState::Blocked
+        };
+        assert!(stays(false, |_| {}).await, "setting off");
+        assert!(stays(true, |j| j.auto_resumed = true).await, "interrupted twice in a row");
+        assert!(stays(true, |j| j.tasks[0].tainted = true).await, "outside text");
+        assert!(
+            stays(true, |j| {
+                j.stage = Stage::Chain;
+                j.chain_node = Some("s".into());
+            })
+            .await,
+            "script step"
+        );
+        assert!(!stays(true, |_| {}).await, "the same job does continue otherwise");
     }
 
     fn tk(key: &str, title: &str, deps: &[&str]) -> Task {
