@@ -295,8 +295,9 @@ pub struct Job {
     pub requirement: Requirement,
     #[serde(default)]
     pub labels: Vec<String>,
-    /// The user's own notes: shown only in the UI, never given to an agent (`agent_api::agent_view`)
-    #[serde(default)]
+    /// The user's own notes. Never serialized with the job, so no response or event carries them: the job
+    /// file adds them itself (`store::StoredJob`) and the UI reads them from `…/user-notes`.
+    #[serde(default, skip_serializing)]
     pub user_notes: String,
     /// Off: the request itself is the spec, no analysis agent
     #[serde(default = "yes")]
@@ -1195,11 +1196,11 @@ mod tests {
     fn old_jobs_and_settings_run_both_stages() {
         let mut v = serde_json::to_value(Job::new("p", "SF-1".into())).unwrap();
         assert!(v.get("byHand").is_none());
-        for k in ["labels", "userNotes", "runAnalysis", "runPlanning"] {
+        for k in ["labels", "runAnalysis", "runPlanning"] {
             assert!(v.as_object_mut().unwrap().remove(k).is_some(), "{k}");
         }
         let j: Job = serde_json::from_value(v).unwrap();
-        assert!(j.run_analysis && j.run_planning && !j.by_hand && j.labels.is_empty() && j.user_notes.is_empty());
+        assert!(j.run_analysis && j.run_planning && !j.by_hand && j.labels.is_empty());
         assert_eq!(j.first_stage(), Stage::Analysis);
         let p = serde_json::from_str::<PipelineSettings>("{}").unwrap();
         assert!(p.run_analysis && p.run_planning);

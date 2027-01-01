@@ -164,9 +164,24 @@ impl JobStore {
     async fn persist(&self, project_id: &str, jobs: &[Job]) -> anyhow::Result<()> {
         let file = self.file(project_id);
         let tmp = file.with_extension("json.tmp");
-        tokio::fs::write(&tmp, serde_json::to_vec_pretty(jobs)?).await?;
+        tokio::fs::write(&tmp, serde_json::to_vec_pretty(&jobs.iter().map(StoredJob::new).collect::<Vec<_>>())?).await?;
         tokio::fs::rename(&tmp, &file).await?;
         Ok(())
+    }
+}
+
+/// A job as its file holds it: with the user's notes, which `Job` leaves out when it is serialized
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredJob<'a> {
+    #[serde(flatten)]
+    job: &'a Job,
+    user_notes: &'a str,
+}
+
+impl<'a> StoredJob<'a> {
+    fn new(job: &'a Job) -> Self {
+        Self { job, user_notes: &job.user_notes }
     }
 }
 
@@ -229,10 +244,17 @@ mod tests {
     async fn persists_and_reloads() {
         let d = tempfile::tempdir().unwrap();
         let s = JobStore::load(d.path()).await.unwrap();
-        let a = s.create("p1", "SF", |j| j.title = "persistent".into()).await.unwrap();
+        let set = |j: &mut Job| {
+            j.title = "persistent".into();
+            j.user_notes = "private remark".into();
+        };
+        let a = s.create("p1", "SF", set).await.unwrap();
+        assert!(!serde_json::to_string(&a).unwrap().contains("private remark"), "only the file has the notes");
+        // a later change of something else writes them again
+        s.update("p1", &a.id, |j| j.labels = vec!["ui".into()]).await.unwrap();
         let s2 = JobStore::load(d.path()).await.unwrap();
         let got = s2.get("p1", &a.id).await.unwrap();
-        assert_eq!(got.title, "persistent");
+        assert_eq!((got.title.as_str(), got.user_notes.as_str(), got.labels.len()), ("persistent", "private remark", 1));
         assert_eq!(got.key, "SF-1");
     }
 

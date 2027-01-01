@@ -4,10 +4,11 @@ use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::api::AppState;
 use crate::error::{ApiError, ApiResult};
+use crate::human::{HumanOnly, HumanReader};
 use crate::jobs::model::*;
 use crate::jobs::rules::{self, Action};
 
@@ -23,6 +24,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/projects/{id}/jobs/{jobId}/message", post(message))
         .route("/api/projects/{id}/jobs/{jobId}/diff", get(crate::jobs::diff::get_diff))
         .route("/api/projects/{id}/jobs/{jobId}/notes", post(crate::jobs::diff::send_notes))
+        .route("/api/projects/{id}/jobs/{jobId}/user-notes", get(get_user_notes).put(put_user_notes))
         .route("/api/projects/{id}/jobs/{jobId}/approve", post(approve))
         .route("/api/projects/{id}/jobs/{jobId}/move", post(move_stage))
         .route("/api/projects/{id}/jobs/{jobId}/split", post(split))
@@ -117,14 +119,9 @@ fn check_notes(notes: String) -> ApiResult<String> {
     Ok(notes)
 }
 
-/// The panel sends no bearer token; `sf jobs` in an agent session does, and agents do not get the user's notes
-async fn list(State(s): State<AppState>, UrlPath(id): UrlPath<String>, headers: axum::http::HeaderMap) -> ApiResult<Json<Vec<Job>>> {
+async fn list(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult<Json<Vec<Job>>> {
     pipeline_of(&s, &id).await?;
-    let mut jobs = s.jobs.list(&id).await;
-    if headers.contains_key(axum::http::header::AUTHORIZATION) {
-        jobs.iter_mut().for_each(|j| j.user_notes.clear());
-    }
-    Ok(Json(jobs))
+    Ok(Json(s.jobs.list(&id).await))
 }
 
 #[derive(Deserialize)]
@@ -137,8 +134,6 @@ struct CreateJobInput {
     requirement: Requirement,
     #[serde(default)]
     labels: Vec<String>,
-    #[serde(default)]
-    user_notes: String,
     /// Missing: the project's default
     run_analysis: Option<bool>,
     run_planning: Option<bool>,
@@ -152,7 +147,6 @@ async fn create(State(s): State<AppState>, UrlPath(id): UrlPath<String>, Json(in
     let title = check_title(&input.title)?;
     let requirement = check_requirement(input.requirement)?;
     let labels = check_labels(input.labels)?;
-    let notes = check_notes(input.user_notes)?;
     let run_analysis = input.run_analysis.unwrap_or(pipeline.run_analysis);
     let run_planning = input.run_planning.unwrap_or(pipeline.run_planning);
     // With an analysis the request may be thin, the agent asks; without one it is the spec
@@ -168,7 +162,6 @@ async fn create(State(s): State<AppState>, UrlPath(id): UrlPath<String>, Json(in
             j.priority = input.priority.unwrap_or_default();
             j.requirement = requirement;
             j.labels = labels;
-            j.user_notes = notes;
             j.run_analysis = run_analysis;
             j.run_planning = run_planning;
             j.push_event(tr!("İş oluşturuldu", "Job created"), EventTone::Info);
@@ -181,6 +174,23 @@ async fn create(State(s): State<AppState>, UrlPath(id): UrlPath<String>, Json(in
         .await?;
     s.orch.kick(&id);
     Ok(Json(job))
+}
+
+/// The user's own notes. Jobs are serialized without them; only the UI may read and write them here.
+#[derive(Serialize, Deserialize)]
+struct UserNotes {
+    text: String,
+}
+
+async fn get_user_notes(_human: HumanReader, State(s): State<AppState>, UrlPath((id, job_id)): UrlPath<(String, String)>) -> ApiResult<Json<UserNotes>> {
+    pipeline_of(&s, &id).await?;
+    s.jobs.get(&id, &job_id).await.map(|j| Json(UserNotes { text: j.user_notes })).ok_or_else(job_not_found)
+}
+
+async fn put_user_notes(_human: HumanOnly, State(s): State<AppState>, UrlPath((id, job_id)): UrlPath<(String, String)>, Json(input): Json<UserNotes>) -> ApiResult<StatusCode> {
+    pipeline_of(&s, &id).await?;
+    let text = check_notes(input.text)?;
+    s.jobs.update(&id, &job_id, |j| j.user_notes = text).await?.map(|_| StatusCode::NO_CONTENT).ok_or_else(job_not_found)
 }
 
 async fn get_job(State(s): State<AppState>, UrlPath((id, job_id)): UrlPath<(String, String)>) -> ApiResult<Json<Job>> {
@@ -196,7 +206,6 @@ struct UpdateJobInput {
     priority: Option<Priority>,
     requirement: Option<Requirement>,
     labels: Option<Vec<String>>,
-    user_notes: Option<String>,
     run_analysis: Option<bool>,
     run_planning: Option<bool>,
 }
@@ -210,7 +219,6 @@ async fn update(
     let title = input.title.as_deref().map(check_title).transpose()?;
     let requirement = input.requirement.map(check_requirement).transpose()?;
     let labels = input.labels.map(check_labels).transpose()?;
-    let notes = input.user_notes.map(check_notes).transpose()?;
     let res = s
         .jobs
         .try_update(&id, &job_id, |j| {
@@ -234,9 +242,6 @@ async fn update(
             }
             if let Some(l) = labels {
                 j.labels = l;
-            }
-            if let Some(n) = notes {
-                j.user_notes = n;
             }
             // Last: it may move the job on, with the title and request saved above
             if input.run_analysis.is_some() || input.run_planning.is_some() {
@@ -1144,12 +1149,12 @@ pub(crate) mod tests {
             assert_eq!(st, StatusCode::CONFLICT, "{path}");
         }
         let edit = json!({
-            "title": "CSV export", "kind": "bug", "priority": "high", "labels": [" ui ", "UI", "", "big  job"], "userNotes": "ask Ayse",
+            "title": "CSV export", "kind": "bug", "priority": "high", "labels": [" ui ", "UI", "", "big  job"],
             "requirement": { "text": "Export orders", "criteria": ["UTF-8"] }, "runAnalysis": false, "runPlanning": false
         });
         let (st, j) = call(&app, "PATCH", &one, Some(edit)).await;
         assert_eq!((st, j["stage"].as_str()), (StatusCode::OK, Some("backlog")));
-        assert_eq!((&j["labels"], j["userNotes"].as_str(), j["kind"].as_str(), j["priority"].as_str()), (&json!(["ui", "big job"]), Some("ask Ayse"), Some("bug"), Some("high")));
+        assert_eq!((&j["labels"], j["kind"].as_str(), j["priority"].as_str()), (&json!(["ui", "big job"]), Some("bug"), Some("high")));
         let (st, j) = call(&app, "POST", &format!("{one}/start"), None).await;
         assert_eq!((st, j["stage"].as_str(), j["tasks"].as_array().unwrap().len()), (StatusCode::OK, Some("development"), 1));
         // nothing ran yet: it can go back, but not once it has a slot
@@ -1184,15 +1189,81 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn labels_and_notes_are_limited() {
+    async fn labels_are_limited() {
         let (app, _s, _d) = test_app().await;
         let many: Vec<String> = (0..=MAX_LABELS).map(|i| format!("l{i}")).collect();
-        for extra in [json!({ "labels": many }), json!({ "labels": ["x".repeat(MAX_LABEL_CHARS + 1)] }), json!({ "userNotes": "x".repeat(MAX_REQUIREMENT + 1) })] {
+        for extra in [json!({ "labels": many }), json!({ "labels": ["x".repeat(MAX_LABEL_CHARS + 1)] })] {
             let mut b = new_job("a");
             b.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
             let (st, _) = call(&app, "POST", "/api/projects/p1/jobs", Some(b)).await;
             assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
         }
+    }
+
+    #[tokio::test]
+    async fn only_their_own_endpoint_carries_the_users_notes() {
+        const NOTES: &str = "private remark";
+        let (app, s, d) = test_app().await;
+        let job = s.jobs.create("p1", "SF", |j| j.stage = Stage::Backlog).await.unwrap();
+        let one = format!("/api/projects/p1/jobs/{}", job.id);
+        let uri = format!("{one}/user-notes");
+        let events = app.clone().oneshot(Request::builder().uri("/api/events").body(Body::empty()).unwrap()).await.unwrap();
+        let (st, _) = call(&app, "PUT", &uri, Some(json!({ "text": NOTES }))).await;
+        assert_eq!(st, StatusCode::NO_CONTENT);
+        assert_eq!(call(&app, "GET", &uri, None).await, (StatusCode::OK, json!({ "text": NOTES })));
+
+        // every other answer with the job, and an edit of other fields keeps the notes
+        let edit = Some(json!({ "title": "renamed", "labels": ["ui"], "requirement": { "text": "Export orders" } }));
+        let answers = [
+            call(&app, "PATCH", &one, edit).await,
+            call(&app, "GET", &one, None).await,
+            call(&app, "GET", "/api/projects/p1/jobs", None).await,
+            call(&app, "POST", &format!("{one}/start"), None).await,
+            call(&app, "POST", &format!("{one}/move"), Some(json!({ "stage": "backlog" }))).await,
+        ];
+        for (st, v) in answers {
+            assert!(st.is_success(), "{v}");
+            assert!(v.to_string().contains("renamed") && !v.to_string().contains(NOTES), "{v}");
+        }
+        let mut body = events.into_body();
+        let mut seen = String::new();
+        while !seen.contains("renamed") {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(5), body.frame()).await.expect("a job event").unwrap().unwrap();
+            seen.push_str(&String::from_utf8_lossy(frame.data_ref().unwrap()));
+        }
+        assert!(seen.contains("event: job") && !seen.contains(NOTES), "{seen}");
+
+        // the client of the `sf` binary, without a token (`sf jobs`) and with one
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let server = tokio::spawn(axum::serve(l, app.clone()).into_future());
+        let token = s.tokens.issue(crate::agent_api::TokenScope::for_job("p1", &job, None)).await;
+        let path = uri.clone();
+        tokio::task::spawn_blocking(move || {
+            use crate::human::sf_client::{CliError, Client};
+            for token in [None, Some(token)] {
+                let c = Client::new(&base, token);
+                let jobs = c.get("/api/projects/p1/jobs").unwrap().to_string();
+                assert!(jobs.contains("renamed") && !jobs.contains(NOTES), "{jobs}");
+                assert!(matches!(c.get(&path), Err(CliError::Api { status: 403, .. })));
+                assert!(matches!(c.put(&path, &json!({ "text": "" })), Err(CliError::Api { status: 403, .. })));
+            }
+        })
+        .await
+        .unwrap();
+        server.abort();
+
+        // an agent token is refused even with the UI's origin
+        for method in ["GET", "PUT"] {
+            let req = Request::builder().method(method).uri(&uri).header(header::ORIGIN, crate::human::tests::UI_ORIGIN).header(header::AUTHORIZATION, "Bearer t");
+            let req = req.header(header::CONTENT_TYPE, "application/json").body(Body::from(r#"{"text":""}"#)).unwrap();
+            assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN, "{method}");
+        }
+        let (st, _) = call(&app, "PUT", &uri, Some(json!({ "text": "x".repeat(MAX_REQUIREMENT + 1) }))).await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+        // after a restart
+        let again = crate::jobs::JobStore::load(d.path()).await.unwrap();
+        assert_eq!(again.get("p1", &job.id).await.unwrap().user_notes, NOTES);
     }
 
     #[tokio::test]

@@ -312,7 +312,7 @@ fn job_gone() -> ApiError {
 }
 
 /// The job as agents may see it. The handlers get a job only through `load_job`, `change` and `apply`, and
-/// all three return this type: it can be read like a `Job`, but the user's own notes are already gone and the
+/// all three return this type: it can be read like a `Job`, but the user's own notes are already gone (they are not serialized either) and the
 /// full `Job` cannot be taken out of it.
 mod agent_job {
     use super::{Job, Serialize};

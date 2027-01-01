@@ -111,6 +111,27 @@ pub fn check(headers: &axum::http::HeaderMap, allowed: &[String]) -> bool {
     !matches!(get("sec-fetch-site"), Some(site) if site != "same-origin" && site != "none")
 }
 
+/// The same decision for a GET that only the UI may make. A browser sends no `Origin` with a GET of its own
+/// page, so the origin may also come from `Referer`; without either the request is refused, and
+/// `Sec-Fetch-Site`, if present, must be `same-origin`.
+fn check_read(headers: &axum::http::HeaderMap, allowed: &[String]) -> bool {
+    let get = |name: header::HeaderName| headers.get(name).and_then(|v| v.to_str().ok());
+    if headers.contains_key(header::AUTHORIZATION) {
+        return false;
+    }
+    if headers.get("sec-fetch-site").is_some_and(|v| v.as_bytes() != b"same-origin") {
+        return false;
+    }
+    let origin = match get(header::ORIGIN) {
+        Some(o) => o.trim_end_matches('/').to_ascii_lowercase(),
+        None => match get(header::REFERER).and_then(|r| reqwest::Url::parse(r).ok()) {
+            Some(u) => u.origin().ascii_serialization(),
+            None => return false,
+        },
+    };
+    allowed.contains(&origin)
+}
+
 fn forbidden() -> ApiError {
     ApiError::new(StatusCode::FORBIDDEN, "forbidden", err_tr!("Bu karar yalnız arayüzden verilebilir", "This decision can only be made from the UI"))
 }
@@ -164,6 +185,23 @@ impl<S: Send + Sync> FromRequestParts<S> for HumanOnly {
         }
     }
 }
+
+/// Like `HumanOnly`, for GET endpoints whose answer is meant for the user alone
+pub struct HumanReader;
+
+impl<S: Send + Sync> FromRequestParts<S> for HumanReader {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        if check_read(&parts.headers, allowed()) { Ok(HumanReader) } else { Err(ApiError::new(StatusCode::FORBIDDEN, "forbidden", err_tr!("Bu bilgi yalnız arayüzden okunabilir", "This can only be read from the UI"))) }
+    }
+}
+
+/// The `sf` binary's own client, for tests of what it gets from the server
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "bin/sf/client.rs"]
+pub(crate) mod sf_client;
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -246,6 +284,23 @@ pub(crate) mod tests {
         let b = write_cli_token(d.path(), 7272).unwrap();
         assert_ne!(a, b, "rotated at every start");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), format!("{b}\n7272\n"));
+    }
+
+    #[test]
+    fn read_rules() {
+        let a = allowed_origins(7171);
+        let ok = |p: &[(&'static str, &str)]| check_read(&h(p), &a);
+        let page = "http://localhost:7171/projects/p1/jobs?job=j1";
+        assert!(ok(&[("referer", page), ("sec-fetch-site", "same-origin")]), "what a page sends with a GET");
+        assert!(ok(&[("referer", page)]), "no Sec-Fetch-Site over plain http from another host");
+        assert!(ok(&[("origin", UI_ORIGIN)]));
+        assert!(!ok(&[]) && !ok(&[("sec-fetch-site", "same-origin")]), "no origin at all");
+        assert!(!ok(&[("referer", "not a url")]) && !ok(&[("referer", "http://localhost:71710/")]) && !ok(&[("referer", "http://localhost:7171@evil.example/")]));
+        assert!(!ok(&[("origin", "http://localhost:3000"), ("referer", page)]), "Origin decides if there is one");
+        for site in ["same-site", "cross-site", "none"] {
+            assert!(!ok(&[("referer", page), ("sec-fetch-site", site)]), "{site}");
+        }
+        assert!(!ok(&[("referer", page), ("authorization", "Bearer x")]), "agent token");
     }
 
     #[test]
