@@ -684,7 +684,7 @@ export default {
     hint: 'Planlamadan sonra Software Factory gündelik komutlara ve düzenlemelere izin verir, soruları önerilen seçenekle cevaplar. Riskli ya da tanınmayan komutlar yine sana gelir. Bu bir filtredir, sandbox değildir.',
     confirmTitle: 'Tam otonom mod açılsın mı?',
     confirm: 'Ajanlar bu bilgisayarda, önce sana sorulmadan komut çalıştıracak.',
-    does: 'Geliştirme, Test ve teslim zincirinde gündelik komutlara, slot içindeki düzenlemelere ve işin kendi dalının düz push\'una izin verilir. Sorular önerilen seçenekle cevaplanır. Doğrulanmış kişilerin PR yorumlarıyla açılan işler de buna dahildir.',
+    does: 'Geliştirme, Test ve teslim zincirinde gündelik komutlara, slot içindeki düzenlemelere ve işin kendi dalını göndermeye (zorlamadan) izin verilir. Sorular önerilen seçenekle cevaplanır. Doğrulanmış kişilerin PR yorumlarıyla açılan işler de buna dahildir.',
     asks: 'Tanınmayan programlar, sudo, yayınlama ve deploy, slot dışındaki her şey, derleme ve kontrol dosyaları, tanınmayan kişilerin metinleri, içe aktarılan işler ve aşamalar arası onaylar yine sana sorulur.',
     risk: 'Bu bir sandbox değildir. Projenin betikleri ve testleri okunmadan çalışır ve kullanıcı hesabının yapabildiği her şeyi yapabilir. Bu yolla izin verilen her şey işin sohbetinde ve olaylarında listelenir.',
     turnOn: 'Aç', turnedOn: 'Tam otonom mod açık', turnedOff: 'Tam otonom mod kapalı',

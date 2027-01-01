@@ -1,9 +1,9 @@
 <script setup lang="ts">
 // Jobs: stage strip, slots, job list and the selected job's panel (chat / browser / …).
 // Data comes from stores/jobs.ts (server + SSE).
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { onKeyStroke, useMediaQuery } from '@vueuse/core'
+import { onKeyStroke, useEventListener, useMediaQuery } from '@vueuse/core'
 import { toast } from 'vue-sonner'
 import { Activity, Ban, Bot, Columns3, List, Play, Search, X, CircleCheck, MessageCircleQuestion, MessageSquare, Plus } from 'lucide-vue-next'
 import { t } from '@/i18n'
@@ -137,17 +137,40 @@ function select(id: string, tabId?: string) {
   const job = jobs.value.find(j => j.id === id)
   const fallback = job ? defaultTab(job) : 'chat'
   router.replace({ query: { job: id, tab: tabId ?? fallback } })
+  if (byKeyboard && wide.value) focusAfter(() => panel.value)
 }
 function close() {
+  const id = selectedId.value
+  const back = wide.value && (document.activeElement === document.body || !!document.activeElement?.closest('[data-panel]'))
   expanded.value = false
   router.replace({ query: {} })
+  if (id && back) focusAfter(() => document.querySelector<HTMLElement>(`[data-row="${CSS.escape(id)}"]`))
+}
+
+// Keyboard: opening a card moves the focus into the docked panel, closing brings it back to the row
+const panel = ref<HTMLElement | null>(null)
+let byKeyboard = false
+useEventListener(window, 'keydown', () => { byKeyboard = true }, { capture: true })
+useEventListener(window, 'pointerdown', () => { byKeyboard = false }, { capture: true })
+async function focusAfter(find: () => HTMLElement | null) {
+  // The route changes first, then the panel comes or goes
+  await router.isReady()
+  await nextTick()
+  setTimeout(() => find()?.focus({ preventScroll: true }), 50)
+}
+/** Text that closing would lose; what is typed on a card is kept (`stores/drafts`) */
+function typing(): boolean {
+  const el = document.activeElement
+  return (el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement && el.type !== 'checkbox')) && !!el.value && !el.closest('[data-drafts]')
 }
 // Full-screen panel: more room for chat and browser
 const expanded = ref(false)
 onKeyStroke('Escape', (e) => {
-  if (!expanded.value || document.querySelector('[role="dialog"]')) return
+  if (e.defaultPrevented || document.querySelector('[role="dialog"], [role="menu"]')) return
+  if (!expanded.value && (!wide.value || !selected.value || typing())) return
   e.preventDefault()
-  expanded.value = false
+  if (expanded.value) expanded.value = false
+  else close()
 })
 const sheetOpen = computed({
   get: () => !wide.value && !!selected.value && !expanded.value,
@@ -233,7 +256,7 @@ const dot: Record<Job['state'], string> = {
             <div class="ml-auto flex min-w-0 items-center gap-1.5 max-sm:w-full">
               <label class="relative min-w-0 flex-1 sm:w-44 sm:flex-none">
                 <Search class="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-                <input v-model="query" type="search" class="h-7 w-full rounded-md border bg-background pr-1.5 pl-7 text-base outline-none focus-visible:border-primary/50 focus-visible:ring-2 focus-visible:ring-primary/10 sm:text-xs pointer-coarse:h-9" :placeholder="t('jobs.view.search')" :aria-label="t('jobs.view.search')" @keydown.esc="query = ''">
+                <input v-model="query" type="search" class="h-7 w-full rounded-md border bg-background pr-1.5 pl-7 text-base outline-none focus-visible:border-primary/50 focus-visible:ring-2 focus-visible:ring-primary/10 sm:text-xs pointer-coarse:h-9" :placeholder="t('jobs.view.search')" :aria-label="t('jobs.view.search')" @keydown.esc="query && ($event.preventDefault(), query = '')">
               </label>
               <select
                 v-if="labels.length" :value="label" :aria-label="t('jobs.view.label')"
@@ -257,14 +280,14 @@ const dot: Record<Job['state'], string> = {
             <button v-if="filtered" type="button" class="touch-area relative ml-1 text-primary hover:underline" @click="clearFilters">{{ t('jobs.clearFilter') }}</button>
           </p>
           <JobBoard
-            v-else-if="view === 'board'" :jobs="sorted" :stages="stageFilter ? [stageFilter] : stages" :pipeline="pipeline" :selected="selectedId" :busy="moving" :dot="dot"
+            v-else-if="view === 'board'" :jobs="sorted" :stages="stageFilter ? [stageFilter] : stages" :pipeline="pipeline" :selected="selectedId" :busy="moving" :dot="dot" :searching="filtered"
             @select="(id) => select(id)" @start="startCard" @by-hand="closeByHand" @to-backlog="toBacklog"
           />
           <ul v-else class="divide-y overflow-hidden rounded-xl border bg-card shadow-xs">
             <li v-for="j in sorted" :key="j.id">
               <div
-                role="button" tabindex="0"
-                class="group flex cursor-pointer items-center gap-2.5 px-3 py-2 transition-colors hover:bg-accent/40"
+                role="button" tabindex="0" :data-row="j.id"
+                class="group flex cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset items-center gap-2.5 px-3 py-2 transition-colors hover:bg-accent/40"
                 :class="selectedId === j.id && 'bg-brand-soft/60 hover:bg-brand-soft/60'"
                 @click="select(j.id)" @keydown.enter.self="select(j.id)"
               >
@@ -277,6 +300,7 @@ const dot: Record<Job['state'], string> = {
                   </p>
                 </div>
                 <span v-for="l in (j.labels ?? []).slice(0, 2)" :key="l" class="hidden max-w-24 shrink-0 truncate rounded bg-muted px-1.5 text-[10px] text-muted-foreground md:block">{{ l }}</span>
+                <span v-if="(j.labels?.length ?? 0) > 2" class="-ml-1 hidden shrink-0 text-[10px] text-muted-foreground md:block" :title="j.labels!.slice(2).join(', ')">+{{ j.labels!.length - 2 }}</span>
                 <UnmergedLabel :job="j" />
                 <span v-if="j.slot" class="grid size-5 shrink-0 place-items-center rounded bg-primary font-mono text-[10px] font-semibold text-primary-foreground" :title="slots.find(s => s.id === j.slot)?.name">{{ j.slot.slice(0, 2) }}</span>
                 <Button
@@ -307,7 +331,7 @@ const dot: Record<Job['state'], string> = {
       </div>
 
       <!-- Right: side panel on wide screens -->
-      <aside v-if="selected && wide && !expanded" class="min-h-0 border-l">
+      <aside v-if="selected && wide && !expanded" ref="panel" data-panel tabindex="-1" :aria-label="`${selected.key} ${selected.title}`" class="min-h-0 border-l outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset">
         <JobDetail v-model:tab="tab" :job="selected" :slot="selectedSlot" @close="close" @toggle-expand="expanded = true" />
       </aside>
     </div>
@@ -326,7 +350,7 @@ const dot: Record<Job['state'], string> = {
     <!-- Full-screen panel -->
     <Teleport to="body">
       <Transition name="fade">
-        <div v-if="selected && expanded" class="fixed inset-0 z-50 bg-background pt-[env(safe-area-inset-top)]">
+        <div v-if="selected && expanded" data-panel class="fixed inset-0 z-50 bg-background pt-[env(safe-area-inset-top)]">
           <JobDetail v-model:tab="tab" :job="selected" :slot="selectedSlot" expanded class="mx-auto max-w-[1600px] border-x" @close="close" @toggle-expand="expanded = false" />
         </div>
       </Transition>

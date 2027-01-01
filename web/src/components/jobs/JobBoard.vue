@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Board: one column per stage. The user moves cards only out of the Backlog (into their first stage) and
 // back into it; every drag has a button that does the same.
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { Check, MessageCircleQuestion, Play, Undo2 } from 'lucide-vue-next'
 import type { Job, PipelineSettings, Stage } from '@/api'
 import { t } from '@/i18n'
@@ -20,6 +20,8 @@ const props = defineProps<{
   /** Ids of cards with a request on its way */
   busy: Set<string>
   dot: Record<Job['state'], string>
+  /** The jobs are search results */
+  searching?: boolean
 }>()
 const emit = defineEmits<{ select: [id: string]; start: [job: Job]; byHand: [job: Job]; toBacklog: [job: Job] }>()
 
@@ -31,6 +33,19 @@ const columns = computed(() => props.stages.map((stage) => {
   if (stage === 'done') list.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
   return { stage, shown: stage === 'done' && !allDone.value ? list.slice(0, DONE_SHOWN) : list, total: list.length }
 }))
+
+// The hits may be in a column that is not in view
+const scroller = ref<HTMLElement | null>(null)
+const firstHit = computed(() => (props.searching ? columns.value.find(c => c.total)?.stage : undefined))
+watch(firstHit, async (stage) => {
+  if (!stage) return
+  await nextTick()
+  const box = scroller.value
+  const column = box?.querySelector<HTMLElement>(`[data-stage="${stage}"]`)
+  if (!box || !column) return
+  const left = column.getBoundingClientRect().left - box.getBoundingClientRect().left
+  if (left < 0 || left + column.offsetWidth > box.clientWidth) box.scrollBy({ left, behavior: 'smooth' })
+}, { immediate: true })
 
 const target = (j: Job): Stage | null => (j.stage === 'backlog' ? firstStage(j) : canBacklog(j) ? 'backlog' : null)
 const dragged = ref<Job | null>(null)
@@ -63,12 +78,12 @@ function end() {
   over.value = null
 }
 const meta = (j: Job) => joinMeta([j.stage === 'backlog' ? '' : stateLabel(j, props.pipeline), j.note, relativeTime(j.updatedAt)])
-const act = 'touch-area relative flex h-6 items-center gap-1 rounded px-1.5 text-[11px] font-medium transition-colors disabled:opacity-50 pointer-coarse:h-8 pointer-coarse:px-2 pointer-coarse:text-xs'
+const act = 'touch-area relative flex outline-none focus-visible:ring-2 focus-visible:ring-ring/50 h-6 items-center gap-1 rounded px-1.5 text-[11px] font-medium transition-colors disabled:opacity-50 pointer-coarse:h-8 pointer-coarse:px-2 pointer-coarse:text-xs'
 const quiet = 'text-muted-foreground hover:bg-accent hover:text-foreground'
 </script>
 
 <template>
-  <div class="overflow-x-auto pb-2" role="group" :aria-label="t('jobs.view.board')">
+  <div ref="scroller" class="overflow-x-auto pb-2" role="group" :aria-label="t('jobs.view.board')">
     <div class="flex min-w-max items-start gap-2">
       <section
         v-for="c in columns" :key="c.stage" :data-stage="c.stage" :aria-label="t(`jobs.stages.${c.stage}`)"
@@ -82,7 +97,7 @@ const quiet = 'text-muted-foreground hover:bg-accent hover:text-foreground'
         <ul class="space-y-1.5">
           <li v-for="j in c.shown" :key="j.id">
             <div
-              role="button" tabindex="0" :draggable="!!target(j)" :data-job="j.key"
+              role="button" tabindex="0" :draggable="!!target(j)" :data-job="j.key" :data-row="j.id"
               class="w-full cursor-pointer rounded-lg border bg-card px-2 py-1.5 text-left shadow-xs transition-colors outline-none hover:border-primary/40 focus-visible:ring-2 focus-visible:ring-ring/50"
               :class="[selected === j.id && 'border-primary/50 ring-2 ring-primary/15', dragged?.id === j.id && 'opacity-50']"
               @click="emit('select', j.id)" @keydown.enter.self="emit('select', j.id)" @keydown.space.self.prevent="emit('select', j.id)"
