@@ -167,7 +167,7 @@ const dot: Record<Job['state'], string> = {
               {{ t('jobs.title') }}
               <RouterLink
                 v-if="pipeline?.autonomous" :to="`/projects/${route.params.id}/settings?tab=pipeline`" :title="t('autonomous.badgeHint')" data-testid="autonomous-badge"
-                class="touch-area inline-flex items-center gap-1 rounded bg-warning/15 px-1.5 py-0.5 text-[11px] font-medium tracking-normal text-warning hover:bg-warning/25"
+                class="touch-area relative inline-flex items-center gap-1 rounded bg-warning/15 px-1.5 py-0.5 text-[11px] font-medium tracking-normal text-warning hover:bg-warning/25"
               ><Bot class="size-3" /> {{ t('autonomous.badge') }}</RouterLink>
             </h1>
             <p class="text-xs text-muted-foreground">{{ t('jobs.subtitle') }}</p>

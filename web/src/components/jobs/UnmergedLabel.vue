@@ -30,7 +30,7 @@ async function copy() {
   <div v-else-if="info" class="rounded-lg border border-warning/40 bg-warning/5 px-2.5 py-1.5 text-xs" data-testid="unmerged">
     <p class="flex flex-wrap items-center gap-x-1.5 gap-y-1">
       <span class="text-warning">{{ t('jobs.unmerged.notFound', { branch: info.into }) }}</span>
-      <button type="button" class="touch-area inline-flex min-w-0 items-center gap-1 rounded border bg-background px-1.5 py-0.5 font-mono text-[11px] hover:bg-accent" :aria-label="t('jobs.unmerged.copy', { branch: info.branch })" :title="t('jobs.unmerged.copy', { branch: info.branch })" @click="copy">
+      <button type="button" class="touch-area relative inline-flex min-w-0 items-center gap-1 rounded border bg-background px-1.5 py-0.5 font-mono text-[11px] hover:bg-accent" :aria-label="t('jobs.unmerged.copy', { branch: info.branch })" :title="t('jobs.unmerged.copy', { branch: info.branch })" @click="copy">
         <span class="truncate">{{ info.branch }}</span><Copy class="size-3 shrink-0" />
       </button>
     </p>

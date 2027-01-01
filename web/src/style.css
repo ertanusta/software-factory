@@ -142,8 +142,11 @@
 
 input:placeholder-shown { text-overflow: ellipsis; }
 
+/* The larger touch target below is placed relative to the element; without a position of its own it would cover
+   the page */
+.touch-area:where(:not(.absolute, .fixed, .sticky)) { position: relative; }
 @media (pointer: coarse) {
-  /* Small controls react to touches around them; the element needs a position of its own */
+  /* Small controls react to touches around them */
   .touch-area::after { content: ""; position: absolute; inset: -10px; }
 }
 @media (pointer: coarse) and (max-width: 1023px) {
