@@ -107,6 +107,15 @@ pub(crate) async fn git_out_with(dir: &Path, extra: &[String], args: &[&str]) ->
 /// Used only in SF's own temp folders: a git operation cut off halfway in the user's folder can
 /// leave a lock file.
 pub(crate) async fn git_out_opts(dir: &Path, extra: &[String], args: &[&str], kill: bool) -> anyhow::Result<String> {
+    Ok(git_stdout(dir, extra, args, kill).await?.trim().to_string())
+}
+
+/// `git_out_with`, but the output is not trimmed (diffs end with lines that are only spaces)
+pub(crate) async fn git_raw(dir: &Path, extra: &[String], args: &[&str]) -> anyhow::Result<String> {
+    git_stdout(dir, extra, args, false).await
+}
+
+async fn git_stdout(dir: &Path, extra: &[String], args: &[&str], kill: bool) -> anyhow::Result<String> {
     let out = Command::new("git")
         .args(SAFE_CONFIG)
         .args(extra)
@@ -122,7 +131,7 @@ pub(crate) async fn git_out_opts(dir: &Path, extra: &[String], args: &[&str], ki
         let err = String::from_utf8_lossy(&out.stderr);
         anyhow::bail!("git {}: {}", args.first().copied().unwrap_or(""), err.trim());
     }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Trust context for remote operations: the repo's approved entries, the fingerprint key and the roots
@@ -892,7 +901,9 @@ pub(crate) async fn neutralize_repo_drivers_in(root: &Path, git_dir: Option<&Pat
 /// `git status --porcelain` that SF bases decisions on (clean?): repo drivers are neutralized.
 /// `untracked`: untracked files count too. Error if the configuration cannot be safely neutralized.
 pub(crate) async fn repo_status(dir: &Path, untracked: bool) -> anyhow::Result<String> {
-    let x = neutralize_repo_drivers(dir).await.ok_or_else(|| anyhow::anyhow!("unsafe repository configuration"))?;
+    let mut x = neutralize_repo_drivers(dir).await.ok_or_else(|| anyhow::anyhow!("unsafe repository configuration"))?;
+    // No index refresh: its lock could fail a commit the agent makes at the same moment
+    x.push("--no-optional-locks".into());
     let u = if untracked { "--untracked-files=normal" } else { "--untracked-files=no" };
     // No descending into submodules: their configuration was not neutralized
     // `dirty`: submodule work trees are not scanned, changed submodule commits are still reported

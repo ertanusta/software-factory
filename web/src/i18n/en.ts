@@ -1103,7 +1103,17 @@ const en: typeof tr = {
     openChat: 'Open chat',
     releaseSlot: 'Release slot',
     assignSlot: 'Assign slot',
-    tabs: { analysis: 'Analysis', chat: 'Chat', browser: 'App', summary: 'Summary', plan: 'Plan', test: 'Test', chain: 'Chain', events: 'Event history' },
+    diff: {
+      loading: 'Reading the changes…', refresh: 'Refresh', empty: 'No changes yet.', repoError: 'The changes could not be read: {error}',
+      files: '{n} file | {n} files', fromSlot: 'slot folder, with uncommitted changes', fromBranch: 'branch',
+      status: { added: 'new', deleted: 'deleted', renamed: 'renamed' },
+      binary: 'Binary file, not shown.', noLines: 'No line changes.', truncated: 'Too long; the rest is not shown.',
+      noteCount: '{n} note | {n} notes', addNote: 'Add a note to line {line}', addNoteHint: 'Click to add a note; shift-click another line for a range', rangeHint: 'Shift-click a line number for a range',
+      placeholder: 'What should change here?', saveNote: 'Add note', edit: 'Edit', moved: 'The lines of this note ({lines}) have changed',
+      send: 'Send {n} note | Send {n} notes', sendLiveHint: 'The running agent gets the notes.', sendBackHint: 'The job goes back to development with a task for the notes.',
+      sendBlocked: 'Notes can be sent when this stage ends.', sentLive: 'Notes sent to the agent', sentBack: 'Notes sent; the job is back in development',
+    },
+    tabs: { analysis: 'Analysis', chat: 'Chat', browser: 'App', diff: 'Changes', summary: 'Summary', plan: 'Plan', test: 'Test', chain: 'Chain', events: 'Event history' },
     chain: {
       passed: 'Passed',
       failed: 'Failed',

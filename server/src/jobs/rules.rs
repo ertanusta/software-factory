@@ -24,6 +24,8 @@ pub enum Action {
     GateReport(crate::jobs::gate::GateInput),
     /// The user starts the fix round after a failed test / chain step
     Rework,
+    /// The user's notes on the diff: a new task, and back to development
+    ReviewNotes { count: usize, plan: String },
     /// Result of a chain node (Prompt agent or Script/Merge executor)
     NodeResult { node: String, input: gate::GateInput },
     /// Decision of a Wait node: the value read matched a rule (or timeout / no source → `on_fail`)
@@ -408,6 +410,32 @@ pub fn apply(job: &mut Job, action: Action, pipeline: &PipelineSettings) -> Resu
             }
             job.split_proposal = None;
             gate::rework(job);
+        }
+        Action::ReviewNotes { count, plan } => {
+            if matches!(job.state, S::Running | S::Question) || matches!(job.stage, Stage::Analysis | Stage::Planning) {
+                return Err(RuleError::Conflict(err_tr!("İş bu durumdayken diff notu gönderilemez", "Diff notes cannot be sent while the job is in this state")));
+            }
+            let task = Task {
+                id: uuid::Uuid::new_v4().to_string(),
+                key: gate::next_task_key(job),
+                title: tr!("İnceleme notları ({count})", "Review notes ({count})"),
+                plan,
+                state: TaskState::Todo,
+                depends_on: vec![],
+                commit: None,
+                note: None,
+                fix: false,
+                summary: None,
+                tainted: job.taint.is_some(),
+            };
+            job.tasks.push(task);
+            job.push_event(tr!("Kullanıcı diff üzerine {count} not gönderdi", "The user sent {count} note(s) on the diff"), EventTone::Info);
+            job.note.clear();
+            if job.stage == Stage::Development {
+                job.state = S::Waiting;
+            } else {
+                return apply(job, Action::Move(Stage::Development), pipeline);
+            }
         }
         Action::NodeResult { node, input } => {
             let not_running = || RuleError::Conflict(err_tr!("Bu zincir adımı şu an çalışmıyor", "This chain step is not running"));

@@ -109,10 +109,15 @@ fn chain_step(check: &CheckRun) -> Option<&str> {
     (check.stage == Stage::Chain).then(|| check.node_name.as_deref().or(check.node.as_deref()).unwrap_or("?"))
 }
 
-/// Fix task that goes to development from a failed check.
-pub fn fix_task(job: &Job, check: &CheckRun) -> Task {
+/// Key of a task added to the job's plan
+pub fn next_task_key(job: &Job) -> String {
     let prefix = format!("{}-", job.key);
     let next = job.tasks.iter().filter_map(|t| t.key.strip_prefix(&prefix)?.parse::<u32>().ok()).max().unwrap_or(0) + 1;
+    format!("{prefix}{next}")
+}
+
+/// Fix task that goes to development from a failed check.
+pub fn fix_task(job: &Job, check: &CheckRun) -> Task {
     let k = job.fix_rounds + 1;
     let failures: String = check.failures.iter().map(|f| format!("- {}\n", f.trim())).collect();
     let report = clip_bytes(check.report.trim(), FIX_REPORT_BYTES);
@@ -136,7 +141,7 @@ pub fn fix_task(job: &Job, check: &CheckRun) -> Task {
     let plan = format!("{intro}\n\n{h_failures}\n{failures}\n{h_report}\n{report}{clipped}\n");
     Task {
         id: uuid::Uuid::new_v4().to_string(),
-        key: format!("{prefix}{next}"),
+        key: next_task_key(job),
         title,
         plan,
         state: TaskState::Todo,

@@ -632,6 +632,27 @@ export interface Job {
 
 export interface BranchBase { repo: string; sha: string }
 
+export interface DiffLine { kind: 'context' | 'add' | 'del'; old?: number; new?: number; text: string }
+export interface DiffHunk { header: string; lines: DiffLine[] }
+export interface DiffFile {
+  path: string
+  oldPath: string | null
+  status: 'modified' | 'added' | 'deleted' | 'renamed'
+  added: number
+  removed: number
+  binary: boolean
+  /** Too long: some or all lines are left out */
+  truncated: boolean
+  hunks: DiffHunk[]
+}
+export interface JobDiff {
+  /** From the slot's working folder (otherwise from the branch) */
+  live: boolean
+  repos: { repo: string; files: DiffFile[]; error: string | null }[]
+}
+/** Note on lines of the diff; `old`: line numbers of the old version */
+export interface ReviewNote { repo: string; path: string; old: boolean; start: number; end: number; excerpt: string; text: string }
+
 export type Trust = 'trusted' | 'untrusted' | 'unknown'
 export type ScreenLabel = 'unscreened' | 'ok' | 'flagged' | 'forwarded' | 'screenfailed'
 

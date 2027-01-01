@@ -1,6 +1,6 @@
 import type {
   AppSettings, BrowserStatus, CreateJobInput, Job, SlotLease, SlotView, Stage, TranscriptItem, UpdateJobInput, ClaudeFile, ClaudeFiles, ContextBudget, MemoryLintReport, MemoryGuardStatus, MemoryAudit, MemoryModelsStatus, UpdateStatus, EvalReport, CreateProjectInput, DirListing, ExternalItem, ExternalScope, HomeInfo, IntegrationInput,
-  IntegrationUpdate, PathInspection, Project, ProjectDoc, RemoteConfigView, ResourceReport, SkillImportResult, UpdateProjectInput, Usage,
+  IntegrationUpdate, PathInspection, Project, ProjectDoc, RemoteConfigView, ResourceReport, SkillImportResult, UpdateProjectInput, Usage, JobDiff, ReviewNote,
   JobMemory, ModelCatalog, MemoryHealth, MemoryNote, MemoryNotesParams, MemoryProposals, MemoryQueue, MemoryQueueItem, MemorySearchParams, MemoryTerm,
   NoteInput, NotePatch, ProposalAction, ScoredNote, SeedProposal, SeedView, TermInput,
 } from './types'
@@ -127,6 +127,8 @@ export const api = {
   /** Decision on a split proposal: the source job is the first element, then the new jobs */
   splitJob: (id: string, jobId: string, split: boolean) => req<Job[]>('POST', `/api/projects/${id}/jobs/${jobId}/split`, { split }),
   /** Starts the fix round after a failed test (the job goes back to development) */
+  jobDiff: (id: string, jobId: string) => req<JobDiff>('GET', `/api/projects/${id}/jobs/${jobId}/diff`),
+  sendDiffNotes: (id: string, jobId: string, notes: ReviewNote[]) => req<Job>('POST', `/api/projects/${id}/jobs/${jobId}/notes`, { notes }),
   reworkJob: (id: string, jobId: string) => req<Job>('POST', `/api/projects/${id}/jobs/${jobId}/rework`),
   unblockJob: (id: string, jobId: string) => req<Job>('POST', `/api/projects/${id}/jobs/${jobId}/unblock`),
   startJob: (id: string, jobId: string) => req<Job>('POST', `/api/projects/${id}/jobs/${jobId}/start`),

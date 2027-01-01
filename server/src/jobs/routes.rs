@@ -21,6 +21,8 @@ pub fn routes() -> Router<AppState> {
         .route("/api/projects/{id}/jobs/{jobId}", get(get_job).patch(update).delete(remove))
         .route("/api/projects/{id}/jobs/{jobId}/answer", post(answer))
         .route("/api/projects/{id}/jobs/{jobId}/message", post(message))
+        .route("/api/projects/{id}/jobs/{jobId}/diff", get(crate::jobs::diff::get_diff))
+        .route("/api/projects/{id}/jobs/{jobId}/notes", post(crate::jobs::diff::send_notes))
         .route("/api/projects/{id}/jobs/{jobId}/approve", post(approve))
         .route("/api/projects/{id}/jobs/{jobId}/move", post(move_stage))
         .route("/api/projects/{id}/jobs/{jobId}/split", post(split))

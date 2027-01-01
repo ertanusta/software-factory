@@ -1,6 +1,7 @@
 //! Job domain: types, stage transition rules, persistent store and panel endpoints.
 
 pub mod chain;
+pub mod diff;
 pub mod gate;
 pub mod lint;
 pub mod model;

@@ -550,6 +550,7 @@ pub async fn spawn(state: &AppState, spec: AgentSpec, events: mpsc::Sender<(Stri
     Ok(handle)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn read_stdout(
     state: AppState,
     ids: (String, String),

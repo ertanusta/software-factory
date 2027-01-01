@@ -19,6 +19,7 @@ import {
 import MarkdownDoc from '@/components/analysis/MarkdownDoc.vue'
 import ChatPanel from './ChatPanel.vue'
 import BrowserPanel from './BrowserPanel.vue'
+import DiffPanel from './DiffPanel.vue'
 import AnalysisPanel from './AnalysisPanel.vue'
 import ReleaseSlotDialog from './ReleaseSlotDialog.vue'
 import TestReportPanel from './TestReportPanel.vue'
@@ -72,6 +73,7 @@ const tabs = computed(() => [
   { id: 'browser', label: t('jobs.tabs.browser'), badge: props.slot?.app ? 1 : undefined },
   { id: 'summary', label: t('jobs.tabs.summary'), badge: props.job.state === 'approval' && hasSummary(props.job) ? '!' : undefined },
   { id: 'plan', label: t('jobs.tabs.plan'), badge: props.job.tasks.length || undefined },
+  ...(props.job.branch ? [{ id: 'diff', label: t('jobs.tabs.diff'), badge: undefined }] : []),
   ...(showTest.value ? [{ id: 'test', label: t('jobs.tabs.test'), badge: lastTest.value && !lastTest.value.passed ? '!' : undefined }] : []),
   ...(showChain.value ? [{ id: 'chain', label: t('jobs.tabs.chain'), badge: lastChain.value && !lastChain.value.passed ? '!' : undefined }] : []),
   ...(showMemory.value ? [{ id: 'memory', label: t('memory.job.tab'), badge: jobMemory.value?.notes.filter((n) => n.status === 'active').length || undefined }] : []),
@@ -233,6 +235,7 @@ const taskTone = { todo: 'text-muted-foreground', active: 'animate-pulse text-pr
       <AnalysisPanel v-if="tab === 'analysis' && showAnalysis" :key="job.id" :job="job" @open-chat="tab = 'chat'" />
       <ChatPanel v-else-if="tab === 'chat'" :key="job.id" :job="job" />
       <BrowserPanel v-else-if="tab === 'browser'" :slot="slot" />
+      <DiffPanel v-else-if="tab === 'diff' && job.branch" :key="job.id" :job="job" @sent="(live) => live && (tab = 'chat')" />
       <TestReportPanel v-else-if="tab === 'test' && showTest" :job="job" :max-rounds="maxRounds" :busy="busy" @rework="rework" />
       <ChainPanel v-else-if="tab === 'chain' && showChain" :job="job" :chain="pipeline?.chain ?? []" :max-rounds="maxRounds" :busy="busy" :project-id="job.projectId" @rework="rework" @link-external="externalOpen = true" />
       <JobMemoryPanel v-else-if="tab === 'memory' && showMemory" :key="job.id" :job="job" :data="jobMemory" @reload="loadMemory" />

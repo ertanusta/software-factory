@@ -46,6 +46,11 @@ Pull requests are not opened until you add an **Open PR** step to the chain, in 
 - **Screening of outside text.** PR and issue comments are checked before an agent sees them. Suspicious ones
   are quarantined, and a round started by an outside comment runs with fewer permissions.
 - **Costs.** See what each task, stage, job and project cost, and pick a model per stage.
+- **Review on the diff.** The **Changes** tab of a job shows what it changed. Leave notes on lines and send
+  them to the agent together.
+- **Usage limits.** The board shows how much of your Claude limits is used. New jobs can wait once a limit
+  you set is reached.
+- **Notifications (optional).** The browser tells you when a job needs an answer or stops.
 - **English and Turkish UI.**
 
 ## Requirements

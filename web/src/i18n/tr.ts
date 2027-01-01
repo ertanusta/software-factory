@@ -1101,7 +1101,17 @@ export default {
     openChat: 'Sohbeti aç',
     releaseSlot: 'Slotu bırak',
     assignSlot: 'Slota al',
-    tabs: { analysis: 'Analiz', chat: 'Sohbet', browser: 'Uygulama', summary: 'Özet', plan: 'Plan', test: 'Test', chain: 'Zincir', events: 'Olay geçmişi' },
+    diff: {
+      loading: 'Değişiklikler okunuyor…', refresh: 'Yenile', empty: 'Henüz değişiklik yok.', repoError: 'Değişiklikler okunamadı: {error}',
+      files: '{n} dosya | {n} dosya', fromSlot: 'slot klasörü, commit edilmemişler dahil', fromBranch: 'dal',
+      status: { added: 'yeni', deleted: 'silindi', renamed: 'adı değişti' },
+      binary: 'İkili dosya, gösterilmiyor.', noLines: 'Satır değişikliği yok.', truncated: 'Çok uzun, kalanı gösterilmiyor.',
+      noteCount: '{n} not | {n} not', addNote: '{line}. satıra not ekle', addNoteHint: 'Not eklemek için tıkla; aralık için başka bir satıra shift ile tıkla', rangeHint: 'Aralık için satır numarasına shift ile tıkla',
+      placeholder: 'Burada ne değişmeli?', saveNote: 'Not ekle', edit: 'Düzenle', moved: 'Bu notun satırları ({lines}) değişmiş',
+      send: '{n} notu gönder | {n} notu gönder', sendLiveHint: 'Notlar çalışan ajana gider.', sendBackHint: 'İş, notlar için yeni bir parçayla geliştirmeye döner.',
+      sendBlocked: 'Notlar bu aşama bitince gönderilebilir.', sentLive: 'Notlar ajana gönderildi', sentBack: 'Notlar gönderildi, iş geliştirmeye döndü',
+    },
+    tabs: { analysis: 'Analiz', chat: 'Sohbet', browser: 'Uygulama', diff: 'Değişiklikler', summary: 'Özet', plan: 'Plan', test: 'Test', chain: 'Zincir', events: 'Olay geçmişi' },
     chain: {
       passed: 'Geçti',
       failed: 'Kaldı',
