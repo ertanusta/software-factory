@@ -219,6 +219,15 @@ pub struct AgentSession {
     /// Node of a chain Prompt node session (Chain only)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<String>,
+    /// Model replies of the main agent (missing in old records)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turns: Option<u32>,
+    /// Read/Grep/Glob calls, subagents included (missing in old records)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub searches: Option<u32>,
+    /// Wiki pages given to the session
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wiki_pages: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

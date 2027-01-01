@@ -158,7 +158,7 @@ pub struct Analysis {
     pub duration_ms: Option<u64>,
 }
 
-/// Token usage of an agent run (Claude Code `result.usage`)
+/// Token usage of an agent run
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct TokenUsage {
@@ -174,6 +174,16 @@ impl TokenUsage {
         self.output += o.output;
         self.cache_read += o.cache_read;
         self.cache_write += o.cache_write;
+    }
+
+    /// What was added after `base`
+    pub fn since(&self, base: &TokenUsage) -> TokenUsage {
+        TokenUsage {
+            input: self.input.saturating_sub(base.input),
+            output: self.output.saturating_sub(base.output),
+            cache_read: self.cache_read.saturating_sub(base.cache_read),
+            cache_write: self.cache_write.saturating_sub(base.cache_write),
+        }
     }
 
     pub fn is_zero(&self) -> bool {

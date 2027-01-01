@@ -708,6 +708,9 @@ mod tests {
             task_key: task.map(str::to_string),
             round: None,
             node: None,
+            turns: None,
+            searches: None,
+            wiki_pages: vec![],
         };
         j.sessions.push(session(Stage::Analysis, RunStatus::Done, 1, None));
         j.sessions.push(session(Stage::Development, RunStatus::Failed, 10, Some("SF-1.1")));

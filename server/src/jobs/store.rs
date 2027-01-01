@@ -259,6 +259,9 @@ mod tests {
                 task_key: None,
                 round: None,
                 node: None,
+                turns: None,
+                searches: None,
+                wiki_pages: vec![],
             });
         })
         .await

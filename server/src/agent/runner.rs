@@ -453,6 +453,9 @@ pub async fn spawn(state: &AppState, spec: AgentSpec, events: mpsc::Sender<(Stri
         task_key: spec.task_key.clone(),
         round: None,
         node: spec.node.clone(),
+        turns: None,
+        searches: None,
+        wiki_pages: vec![],
     };
     state
         .jobs
@@ -566,6 +569,8 @@ async fn read_stdout(
     let mut session_id: Option<String> = None;
     // context size of the last assistant message
     let mut context_tokens: Option<u64> = None;
+    let mut replies: std::collections::HashSet<String> = Default::default();
+    let mut searches = 0u32;
     // whether the usage limit was hit in this turn
     let mut rate_limit: Option<RateLimit> = None;
     // tool_use id → (tool, target, is subagent, diff preview)
@@ -607,6 +612,9 @@ async fn read_stdout(
                     let total = n("input_tokens") + n("cache_read_input_tokens") + n("cache_creation_input_tokens");
                     if total > 0 {
                         context_tokens = Some(total);
+                        if let Some(id) = ev.pointer("/message/id").and_then(Value::as_str) {
+                            replies.insert(id.to_string());
+                        }
                     }
                 }
                 let content = ev.pointer("/message/content").and_then(Value::as_array).cloned().unwrap_or_default();
@@ -625,6 +633,9 @@ async fn read_stdout(
                             let name = c.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
                             let input = c.get("input").cloned().unwrap_or(Value::Null);
                             let id = c.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+                            if matches!(name.as_str(), "Read" | "Grep" | "Glob") {
+                                searches += 1;
+                            }
                             // Activity: keep the slot lease alive, let the job note show live progress
                             if let Some(slot) = state.jobs.get(&project_id, &job_id).await.and_then(|j| j.slot) {
                                 state.leases.touch(&project_id, &slot).await;
@@ -664,19 +675,27 @@ async fn read_stdout(
                 }
                 let cost = ev.get("total_cost_usd").and_then(Value::as_f64);
                 let usage = parse_usage(&ev);
+                let total = parse_model_usage(&ev);
+                let turns = replies.len() as u32;
                 let is_error = ev.get("is_error").and_then(Value::as_bool) == Some(true);
                 let sid = session_id.clone();
                 let _ = state
                     .jobs
                     .update(&project_id, &job_id, |j| {
                         let mut delta = 0.0;
+                        let (base_cost, base_usage) = resume_base(&j.sessions, &row_id, sid.as_deref(), cost);
                         if let Some(s) = j.sessions.iter_mut().find(|s| s.id == row_id) {
-                            if let Some(c) = cost {
+                            if let Some(c) = cost.map(|c| c - base_cost) {
                                 delta = c - s.cost_usd.unwrap_or(0.0);
                                 s.cost_usd = Some(c);
                             }
-                            // `result.usage` is per turn (while `total_cost_usd` is cumulative): turns are summed
-                            if let Some(u) = usage.filter(|u| !u.is_zero()) {
+                            s.turns = Some(turns);
+                            s.searches = Some(searches);
+                            // `modelUsage` is cumulative like the cost and includes subagents. Without it, `usage`
+                            // (main agent, one turn) is summed.
+                            if let Some(t) = &total {
+                                s.usage = Some(t.since(&base_usage));
+                            } else if let Some(u) = usage.filter(|u| !u.is_zero()) {
                                 s.usage.get_or_insert_with(Default::default).add(&u);
                             }
                             if s.session_id.is_none() {
@@ -698,6 +717,37 @@ async fn read_stdout(
             _ => {}
         }
     }
+}
+
+/// Tokens of the whole Claude session so far: all models, subagents included
+fn parse_model_usage(result: &Value) -> Option<TokenUsage> {
+    let mut sum = TokenUsage::default();
+    for m in result.get("modelUsage")?.as_object()?.values() {
+        let n = |k: &str| m.get(k).and_then(Value::as_u64).unwrap_or(0);
+        sum.add(&TokenUsage { input: n("inputTokens"), output: n("outputTokens"), cache_read: n("cacheReadInputTokens"), cache_write: n("cacheCreationInputTokens") });
+    }
+    (!sum.is_zero()).then_some(sum)
+}
+
+/// What earlier rows of the same Claude session already recorded. A resumed session reports totals from its
+/// very start, so this part must not be counted again.
+/// A total below the recorded sum means old rows that each hold a running total (then the largest one
+/// counts), or a session that did not carry its totals over (then nothing is subtracted).
+fn resume_base(rows: &[AgentSession], row_id: &str, sid: Option<&str>, total: Option<f64>) -> (f64, TokenUsage) {
+    const EPS: f64 = 1e-9;
+    let none = (0.0, TokenUsage::default());
+    let (Some(sid), Some(total)) = (sid, total) else { return none };
+    let earlier: Vec<(f64, TokenUsage)> =
+        rows.iter().filter(|s| s.id != row_id && s.session_id.as_deref() == Some(sid)).map(|s| (s.cost_usd.unwrap_or(0.0), s.usage.unwrap_or_default())).collect();
+    let mut sum = none;
+    for (c, u) in &earlier {
+        sum.0 += c;
+        sum.1.add(u);
+    }
+    if total + EPS >= sum.0 {
+        return sum;
+    }
+    earlier.into_iter().max_by(|a, b| a.0.total_cmp(&b.0)).filter(|m| total + EPS >= m.0).unwrap_or(none)
 }
 
 #[cfg(test)]
@@ -791,6 +841,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn resumed_session_records_only_its_own_part() {
+        let h = harness_with("totals", |_, _, _| {}).await;
+        let old = past("old", "fake-1", 1.0, 100);
+        let job = h
+            .state
+            .jobs
+            .create("p1", "SF", move |j| {
+                j.cost_usd = Some(1.0);
+                j.sessions.push(old);
+            })
+            .await
+            .unwrap();
+        apply_action(&h.state, "p1", &job.id, Action::Start).await.unwrap();
+        let token = h.state.tokens.issue(crate::agent_api::TokenScope::for_job("p1", &job, None)).await;
+        let (tx, mut rx) = mpsc::channel(16);
+        let handle = spawn(&h.state, spec(&h, &job, token), tx).await.unwrap();
+        loop {
+            let (_, ev) = tokio::time::timeout(Duration::from_secs(20), rx.recv()).await.expect("timeout").expect("channel closed");
+            match ev {
+                AgentEvent::TurnEnded { .. } => handle.close().await,
+                AgentEvent::Exited { .. } => break,
+            }
+        }
+        let j = h.state.jobs.get("p1", &job.id).await.unwrap();
+        let s = &j.sessions[1];
+        assert_eq!(s.usage, Some(TokenUsage { input: 11, output: 22, cache_read: 203, cache_write: 44 }));
+        assert_eq!((s.cost_usd, j.cost_usd), (Some(0.5), Some(1.5)));
+        assert_eq!((s.turns, s.searches), (Some(1), Some(2)), "one reply in two events; the subagent's search counts");
+    }
+
+    #[tokio::test]
     async fn sums_per_turn_usage_and_ignores_zero_and_subagent_usage() {
         let h = harness_with("multi", |_, _, _| {}).await;
         let job = h.state.jobs.create("p1", "SF", |_| {}).await.unwrap();
@@ -819,6 +900,53 @@ mod tests {
         assert_eq!(s.context_tokens, Some(6500));
         assert_eq!(s.cost_usd, Some(0.02));
         assert_eq!(j.cost_usd, Some(0.02));
+    }
+
+    fn past(id: &str, sid: &str, cost: f64, read: u64) -> AgentSession {
+        AgentSession {
+            id: id.into(),
+            stage: Stage::Development,
+            session_id: Some(sid.into()),
+            status: RunStatus::Done,
+            model: None,
+            effort: None,
+            started_at: Utc::now(),
+            finished_at: None,
+            cost_usd: Some(cost),
+            usage: Some(TokenUsage { cache_read: read, ..Default::default() }),
+            error: None,
+            context_tokens: None,
+            task_key: None,
+            round: None,
+            node: None,
+            turns: None,
+            searches: None,
+            wiki_pages: vec![],
+        }
+    }
+
+    #[test]
+    fn resumed_totals_are_not_counted_twice() {
+        let base = |rows: &[AgentSession], total| {
+            let (c, u) = resume_base(rows, "now", Some("s"), Some(total));
+            ((c * 100.0).round() as i64, u.cache_read)
+        };
+        assert_eq!(base(&[past("a", "other", 9.0, 9), past("now", "s", 5.0, 5)], 6.0), (0, 0), "other session and own row");
+        assert_eq!(base(&[past("a", "s", 1.0, 10), past("b", "s", 2.0, 20)], 5.0), (300, 30));
+        assert_eq!(base(&[past("a", "s", 2.0, 10), past("b", "s", 3.0, 20)], 4.0), (300, 20), "old rows with running totals");
+        assert_eq!(base(&[past("a", "s", 3.0, 10)], 0.5), (0, 0), "totals not carried over");
+        assert_eq!(resume_base(&[past("a", "s", 3.0, 10)], "now", None, Some(9.0)).0, 0.0);
+    }
+
+    #[test]
+    fn model_usage_covers_all_models() {
+        let ev = json!({ "modelUsage": {
+            "a": { "inputTokens": 1, "outputTokens": 2, "cacheReadInputTokens": 3, "cacheCreationInputTokens": 4 },
+            "b": { "inputTokens": 10, "outputTokens": 20, "cacheReadInputTokens": 30, "cacheCreationInputTokens": 40 }
+        }});
+        assert_eq!(parse_model_usage(&ev), Some(TokenUsage { input: 11, output: 22, cache_read: 33, cache_write: 44 }));
+        assert_eq!(parse_model_usage(&json!({ "modelUsage": {} })), None);
+        assert_eq!(parse_model_usage(&json!({})), None);
     }
 
     #[test]

@@ -123,6 +123,12 @@ case "$SF_FAKE_SCENARIO" in
     echo '{"type":"assistant","message":{"usage":{"input_tokens":1,"cache_read_input_tokens":2,"cache_creation_input_tokens":3,"output_tokens":4},"content":[{"type":"text","text":"early"}]}}'
     echo '{"type":"assistant","message":{"usage":{"input_tokens":100,"cache_read_input_tokens":5000,"cache_creation_input_tokens":400,"output_tokens":50},"content":[{"type":"text","text":"late"}]}}'
     result ;;
+  totals)
+    # A resumed session: running totals with subagents (`modelUsage`), one search by a subagent
+    echo '{"type":"assistant","message":{"id":"m1","usage":{"input_tokens":1,"cache_read_input_tokens":50},"content":[{"type":"tool_use","id":"r1","name":"Read","input":{"file_path":"a"}}]}}'
+    echo '{"type":"assistant","message":{"id":"m1","usage":{"input_tokens":1,"cache_read_input_tokens":50},"content":[{"type":"text","text":"same reply"}]}}'
+    echo '{"type":"assistant","parent_tool_use_id":"tu1","message":{"id":"s1","usage":{"input_tokens":9},"content":[{"type":"tool_use","id":"g1","name":"Grep","input":{"pattern":"x"}}]}}'
+    echo '{"type":"result","subtype":"success","is_error":false,"session_id":"fake-1","total_cost_usd":1.5,"usage":{"input_tokens":1,"output_tokens":1},"modelUsage":{"a":{"inputTokens":10,"outputTokens":20,"cacheReadInputTokens":300,"cacheCreationInputTokens":40},"b":{"inputTokens":1,"outputTokens":2,"cacheReadInputTokens":3,"cacheCreationInputTokens":4}}}' ;;
   multi)
     # Three turns: usage per turn (10 + 5), a subagent and an assistant message with zero usage do not
     # change the context, a zero-usage result after an error does not reset the accumulation
