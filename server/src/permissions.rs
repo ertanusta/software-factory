@@ -881,7 +881,7 @@ fn slot_local(slot: Option<&std::path::Path>, v: &str) -> bool {
 /// Tainted round: do the plain arguments stay inside the slot. Any word may be a path, so `cp a /tmp/b` is
 /// asked even if the user allowed `cp`; the parts of `a=b`, `a:b` and `a,b` are checked too (`if=/etc/x`,
 /// `file:///etc/x`). `@file` makes many tools read more arguments from a file, which would skip the option
-/// check: only JS package managers (`@scope/name`) may use it. `sub`: folder of the path option.
+/// check: only JS package managers (`@scope/name`) may have `@` in a word. `sub`: folder of the path option.
 fn words_in_slot(slot: Option<&std::path::Path>, sub: Option<&str>, words: &[&str]) -> bool {
     let scoped = matches!(pm_name(words[0]).as_str(), "npm" | "pnpm" | "yarn" | "bun");
     let local = |v: &str| match sub {
@@ -891,7 +891,7 @@ fn words_in_slot(slot: Option<&std::path::Path>, sub: Option<&str>, words: &[&st
     words[1..]
         .iter()
         .filter(|w| !w.starts_with('-'))
-        .all(|w| (scoped || !w.starts_with('@')) && local(w) && w.split(['=', ':', ',']).filter(|p| !p.is_empty()).all(local))
+        .all(|w| (scoped || !w.contains('@')) && local(w) && w.split(['=', ':', ',', '@']).filter(|p| !p.is_empty()).all(local))
 }
 
 /// Is the target folder's package manager manifest in the base tree and the worktree file byte-for-byte
@@ -2937,10 +2937,13 @@ mod tests {
         }
         for bad in [
             "cp src/a /tmp/b", "cp /etc/hosts src/b", "cp src/a ../b", "cp src/a out/b", "cp if=/etc/hosts src/b", "cp a=b=/etc/hosts src/b",
-            "cp file:///etc/hosts src/b", "cp src/a,/etc/hosts src/b", "pytest @/tmp/args", "pytest @args",
+            "cp file:///etc/hosts src/b", "cp src/a,/etc/hosts src/b", "pytest @/tmp/args", "pytest @args", "cp x=@/etc/hosts src/b", "cp x@/etc/hosts src/b", "cp x:@args src/b",
         ] {
             assert_eq!(run(true, bad), None, "{bad}");
         }
+        // `@` is part of package names only for JS package managers, and never reaches outside the slot
+        let js = |w: &str| words_in_slot(Some(&wt), None, &["npm", "test", w]);
+        assert!(js("@scope/name") && js("@scope/name@1.2.0") && !js("@/etc/hosts") && !js("x=@/etc/hosts"));
         let no_slot = AutoCtx { project: &p, extra: &[], tainted: true, slot_dir: None, repos: &[], pm: None };
         assert_eq!(approve(&no_slot, "cp src/a src/b"), None, "unknown slot is asked");
         // a normal round keeps following the user's list
