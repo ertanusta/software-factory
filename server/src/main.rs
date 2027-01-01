@@ -4,6 +4,7 @@ mod agent;
 mod agent_api;
 mod analysis;
 mod api;
+mod approvals;
 mod autonomous;
 mod budget_history;
 mod chain;
