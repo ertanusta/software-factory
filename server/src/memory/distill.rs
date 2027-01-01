@@ -45,8 +45,9 @@ pub fn prompt(package: &str, wiki: bool) -> String {
 pub fn retry_prompt(package: &str, wiki: bool, previous: &Value, errors: &[String]) -> String {
     let prev = serde_json::to_string_pretty(previous).unwrap_or_default();
     let errs: String = errors.iter().map(|e| format!("- {e}\n")).collect();
+    let all = if wiki { "all notes, glossary entries and pages" } else { "all notes and glossary entries" };
     format!(
-        "{}\n\n## Your previous output\n{prev}\n\n## Problems found\n{errs}\nReturn the complete corrected JSON (all notes and glossary entries).",
+        "{}\n\n## Your previous output\n{prev}\n\n## Problems found\n{errs}\nReturn the complete corrected JSON ({all}).",
         prompt(package, wiki)
     )
 }
@@ -351,8 +352,14 @@ pub async fn run(state: &AppState, project_id: &str, job_id: &str) -> Outcome {
     // are left out of the package of a job that does
     let wiki_pages = if wiki::enabled(&project) && !job_tainted(&job) && changed.is_some() {
         let files = changed.iter().flatten().flat_map(|r| r.files.iter().map(|f| (r.repo.clone(), f.clone()))).collect();
-        match state.memory.with(project_id, move |c| wiki::touched(c, &files)).await {
-            Ok(p) => Some(p),
+        let jid = job.id.clone();
+        let read = move |c: &mut Connection| {
+            // The agents of this job read a tainted note: its text may be in the spec or the plans
+            let tainted = store::uses_of_job(c, &jid)?.iter().any(|u| u.note.source_tainted);
+            if tainted { Ok(None) } else { wiki::touched(c, &files).map(Some) }
+        };
+        match state.memory.with(project_id, read).await {
+            Ok(p) => p,
             Err(e) => {
                 tracing::warn!("wiki: could not read pages, none are written: {e:#}");
                 None
@@ -729,6 +736,62 @@ mod tests {
         for c in fake_calls(fake.path()) {
             assert!(!c.iter().any(|a| a.contains("wiki")), "the call is the same as without the wiki");
         }
+    }
+
+    #[tokio::test]
+    async fn outside_text_stays_out_of_a_wiki_package() {
+        for on in [true, false] {
+            let (h, fake) = harness(&[VALID]).await;
+            if on {
+                wiki_on(&h).await;
+            }
+            let id = done_job(&h, Some(vec!["f.txt"])).await;
+            let ext: crate::jobs::model::ExternalRef = serde_json::from_value(json!({ "integrationId": "i", "provider": "github", "scope": "o/r", "itemId": "1", "key": "#1", "title": "OUTSIDE-TITLE" })).unwrap();
+            h.state.jobs.update("p1", &id, |j| j.external = Some(ext)).await.unwrap();
+            h.state
+                .memory
+                .with("p1", |c| {
+                    store::upsert_auto_term(c, "iade", "refund", "OUTSIDE-TERM")?;
+                    store::insert_term(c, "cari", "account", "own term", Origin::Manual)
+                })
+                .await
+                .unwrap();
+            run(&h.state, "p1", &id).await;
+            let p = &fake_calls(fake.path())[0][1];
+            assert!(p.contains("External item: #1") && p.contains("own term"));
+            assert_eq!((p.contains("OUTSIDE-TITLE"), p.contains("OUTSIDE-TERM")), (!on, !on));
+        }
+    }
+
+    #[tokio::test]
+    async fn job_that_read_a_tainted_note_writes_no_page() {
+        let (h, fake) = harness(&[&with_pages(VALID, "README.md")]).await;
+        wiki_on(&h).await;
+        let id = done_job(&h, Some(vec!["README.md", "f.txt"])).await;
+        let jid = id.clone();
+        h.state
+            .memory
+            .with("p1", move |c| {
+                let mut n = note(NoteKind::Pitfall, "Outside.", &[], Some("old"), Origin::Auto);
+                n.source_tainted = true;
+                let nid = store::insert_note(c, &n, Utc::now())?;
+                store::record_uses(c, &[nid], &store::Use { job_id: &jid, session: "s", stage: "planning", query: "q", from_archive: false }, Utc::now())
+            })
+            .await
+            .unwrap();
+        let Outcome::Done { .. } = run(&h.state, "p1", &id).await else { panic!() };
+        assert!(pages(&h).await.is_empty());
+        assert!(!fake_calls(fake.path())[0][1].contains("Existing wiki pages"));
+    }
+
+    #[tokio::test]
+    async fn retry_for_notes_keeps_asking_for_pages() {
+        let (h, fake) = harness(&[&with_pages(TWO_SUMMARIES, "README.md"), &with_pages(VALID, "README.md")]).await;
+        wiki_on(&h).await;
+        let id = done_job(&h, Some(vec!["README.md", "f.txt"])).await;
+        let Outcome::Done { attempts: 2, .. } = run(&h.state, "p1", &id).await else { panic!() };
+        assert_eq!(pages(&h).await.len(), 1);
+        assert!(fake_calls(fake.path())[1][1].contains("all notes, glossary entries and pages"));
     }
 
     #[tokio::test]

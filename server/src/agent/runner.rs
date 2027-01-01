@@ -576,6 +576,8 @@ async fn read_stdout(
     let mut context_tokens: Option<u64> = None;
     let mut replies: std::collections::HashSet<String> = Default::default();
     let mut searches = 0u32;
+    // What earlier rows of the same Claude session recorded; settled at the first result
+    let mut base: Option<(f64, TokenUsage)> = None;
     // whether the usage limit was hit in this turn
     let mut rate_limit: Option<RateLimit> = None;
     // tool_use id → (tool, target, is subagent, diff preview)
@@ -684,11 +686,14 @@ async fn read_stdout(
                 let turns = replies.len() as u32;
                 let is_error = ev.get("is_error").and_then(Value::as_bool) == Some(true);
                 let sid = session_id.clone();
+                if base.is_none() && cost.is_some() {
+                    base = state.jobs.get(&project_id, &job_id).await.map(|j| resume_base(&j.sessions, &row_id, sid.as_deref(), cost));
+                }
+                let (base_cost, base_usage) = base.unwrap_or_default();
                 let _ = state
                     .jobs
                     .update(&project_id, &job_id, |j| {
                         let mut delta = 0.0;
-                        let (base_cost, base_usage) = resume_base(&j.sessions, &row_id, sid.as_deref(), cost);
                         if let Some(s) = j.sessions.iter_mut().find(|s| s.id == row_id) {
                             if let Some(c) = cost.map(|c| c - base_cost) {
                                 delta = c - s.cost_usd.unwrap_or(0.0);
@@ -875,6 +880,34 @@ mod tests {
         assert_eq!(s.usage, Some(TokenUsage { input: 11, output: 22, cache_read: 203, cache_write: 44 }));
         assert_eq!((s.cost_usd, j.cost_usd), (Some(0.5), Some(1.5)));
         assert_eq!((s.turns, s.searches), (Some(1), Some(2)), "one reply in two events; the subagent's search counts");
+    }
+
+    #[tokio::test]
+    async fn resume_base_does_not_move_between_turns() {
+        // Totals start at 0.01 although an earlier row holds 0.015: nothing was carried over, also not when the
+        // second turn passes that amount
+        let h = harness_with("multi", |_, _, _| {}).await;
+        let old = past("old", "fake-1", 0.015, 100);
+        let job = h.state.jobs.create("p1", "SF", move |j| j.sessions.push(old)).await.unwrap();
+        apply_action(&h.state, "p1", &job.id, Action::Start).await.unwrap();
+        let token = h.state.tokens.issue(crate::agent_api::TokenScope::for_job("p1", &job, None)).await;
+        let (tx, mut rx) = mpsc::channel(16);
+        let handle = spawn(&h.state, spec(&h, &job, token), tx).await.unwrap();
+        let mut turns = 0;
+        loop {
+            let (_, ev) = tokio::time::timeout(Duration::from_secs(20), rx.recv()).await.expect("timeout").expect("channel closed");
+            match ev {
+                AgentEvent::TurnEnded { .. } => {
+                    turns += 1;
+                    if turns == 3 {
+                        handle.close().await;
+                    }
+                }
+                AgentEvent::Exited { .. } => break,
+            }
+        }
+        let j = h.state.jobs.get("p1", &job.id).await.unwrap();
+        assert_eq!((j.sessions[1].cost_usd, j.cost_usd), (Some(0.02), Some(0.02)));
     }
 
     #[tokio::test]

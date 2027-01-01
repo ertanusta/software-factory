@@ -390,7 +390,7 @@ fn history(j: &Job) -> Vec<(chrono::DateTime<chrono::Utc>, String)> {
     h
 }
 
-fn sections(input: &PackageInput) -> Vec<(&'static str, String)> {
+fn sections(input: &PackageInput, plan_limit: usize) -> Vec<(&'static str, String)> {
     let j = input.job;
     let mut out = vec![];
 
@@ -406,9 +406,13 @@ fn sections(input: &PackageInput) -> Vec<(&'static str, String)> {
     }
     out.push(("Request", req));
 
+    // Early in the package, so that it is not cut: the distiller returns complete pages
+    if let Some(pages) = input.wiki {
+        out.push(("Existing wiki pages", if pages.is_empty() { "none".into() } else { super::wiki::package_section(pages) }));
+    }
+
     out.push(("Spec", j.spec.as_deref().map(|s| clip(s.trim(), MAX_SPEC)).unwrap_or_else(|| "none".into())));
 
-    let plan_limit = if input.wiki.is_some() { super::wiki::plan_limit(j) } else { MAX_TASK_PLAN };
     let mut plan = String::new();
     for t in &j.tasks {
         let state = format!("{:?}", t.state).to_lowercase();
@@ -442,9 +446,6 @@ fn sections(input: &PackageInput) -> Vec<(&'static str, String)> {
     };
     out.push(("Changed files", files));
 
-    if let Some(pages) = input.wiki {
-        out.push(("Existing wiki pages", if pages.is_empty() { "none".into() } else { super::wiki::package_section(pages) }));
-    }
 
     let mut sim = String::new();
     for s in input.similar {
@@ -470,12 +471,15 @@ fn sections(input: &PackageInput) -> Vec<(&'static str, String)> {
         chain.push_str(&format!("Pull request: {} #{} {}\n", p.scope, p.number, p.url));
     }
     if let Some(e) = &j.external {
-        chain.push_str(&format!("External item: {} {}\n", e.key, e.title));
+        // The title is text from outside: it must not reach a wiki page
+        let title = if input.wiki.is_some() { "" } else { e.title.as_str() };
+        chain.push_str(&format!("External item: {} {title}\n", e.key));
     }
     out.push(("Chain steps, pull requests and external item", if chain.is_empty() { "none".into() } else { chain }));
 
     let mut g = String::new();
-    for t in input.glossary.iter().take(MAX_TERMS) {
+    // Terms do not record whether they come from a tainted job; with the wiki on only the user's own ones go in
+    for t in input.glossary.iter().filter(|t| input.wiki.is_none() || t.origin == super::store::Origin::Manual).take(MAX_TERMS) {
         let note = if t.note.trim().is_empty() { String::new() } else { format!(" — {}", t.note.trim()) };
         g.push_str(&format!("{} = {}{note}\n", t.term, t.english));
     }
@@ -500,7 +504,15 @@ fn render(secs: &[(&'static str, String)]) -> String {
 pub fn build(input: &PackageInput) -> Package {
     let mut roles = Roles::new(&input.requester);
     register_authors(input.job, &mut roles);
-    let mut secs: Vec<(&'static str, String)> = sections(input).into_iter().map(|(t, b)| (t, roles.scrub(&b))).collect();
+    let make = |plan_limit| -> Vec<(&'static str, String)> { sections(input, plan_limit).into_iter().map(|(t, b)| (t, roles.scrub(&b))).collect() };
+    let mut secs = make(MAX_TASK_PLAN);
+    if input.wiki.is_some() {
+        // Longer plans only if they do not push anything else out
+        let long = make(super::wiki::plan_limit(input.job));
+        if render(&long).chars().count() <= MAX_PACKAGE {
+            secs = long;
+        }
+    }
     let mut i = secs.len();
     while render(&secs).chars().count() > MAX_PACKAGE && i > 0 {
         i -= 1;
@@ -540,6 +552,20 @@ mod tests {
 
     fn fb(text: &str, trust: Trust, label: ScreenLabel) -> FeedbackNote {
         FeedbackNote { id: text.into(), author: "a".into(), author_id: None, trust, text: text.into(), body: String::new(), at: None, label, reason: None }
+    }
+
+    #[test]
+    fn longer_plans_never_push_other_sections_out() {
+        let mut j = job();
+        let mut t = j.tasks.first().cloned().unwrap_or_else(|| serde_json::from_value(serde_json::json!({ "id": "t", "key": "SF-1-1", "title": "T", "state": "done" })).unwrap());
+        (t.plan, t.fix, t.tainted) = (format!("{}PLAN-END", "p ".repeat(700)), false, false);
+        j.tasks = vec![t];
+        let text = |j: &Job, wiki| build(&PackageInput { wiki, ..input(j) }).text;
+        assert!(text(&j, Some(&[])).contains("PLAN-END"));
+        assert!(!text(&j, None).contains("PLAN-END") && !text(&j, None).contains("wiki"));
+        j.requirement.text = "r".repeat(MAX_PACKAGE - text(&j, None).chars().count() - 300);
+        let full = text(&j, Some(&[]));
+        assert!(!full.contains("PLAN-END") && !full.contains("[omitted") && full.contains("Job moved to Done") == text(&j, None).contains("Job moved to Done"));
     }
 
     #[test]

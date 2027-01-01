@@ -35,10 +35,15 @@ watch(() => props.projectId, load, { immediate: true })
 async function undo() {
   const page = selected.value
   if (!page) return
+  const id = props.projectId
   busy.value = true
   try {
-    pages.value = await api.undoWikiPage(props.projectId, page.id)
-    selectedId.value = page.id
+    const list = await api.undoWikiPage(id, page.id)
+    // Another project was opened meanwhile: its pages stay
+    if (id === props.projectId) {
+      pages.value = list
+      selectedId.value = page.id
+    }
     toast.success(t('memory.wiki.undone'))
   } catch (e) {
     toast.error((e as Error).message)
@@ -50,11 +55,14 @@ async function undo() {
 async function remove() {
   const page = selected.value
   if (!page) return
+  const id = props.projectId
   busy.value = true
   try {
-    await api.deleteWikiPage(props.projectId, page.id)
-    pages.value = pages.value?.filter(p => p.id !== page.id) ?? null
-    selectedId.value = null
+    await api.deleteWikiPage(id, page.id)
+    if (id === props.projectId) {
+      pages.value = pages.value?.filter(p => p.id !== page.id) ?? null
+      selectedId.value = null
+    }
     deleteOpen.value = false
     toast.success(t('memory.wiki.deleted'))
   } catch (e) {

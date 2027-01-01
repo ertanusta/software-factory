@@ -1341,8 +1341,7 @@ pub(crate) fn same_blob(path: &std::path::Path, (mode, id): &BaseBlob, wide: boo
 }
 
 /// Git blob hash (`blob <size>\0<content>`; SHA-1 or SHA-256 object format); same as `same_blob`
-#[cfg(test)]
-fn blob_id(bytes: &[u8], wide: bool) -> String {
+pub(crate) fn blob_id(bytes: &[u8], wide: bool) -> String {
     let alg = if wide { &ring::digest::SHA256 } else { &ring::digest::SHA1_FOR_LEGACY_USE_ONLY };
     let mut ctx = ring::digest::Context::new(alg);
     ctx.update(format!("blob {}\0", bytes.len()).as_bytes());

@@ -60,7 +60,7 @@ Only one finished job is on record (SF-1, 9 tasks, 9-10 December 2026):
 ```
 # Refunds
 Does:      Refunds an order in full or in part.
-Starts at: api/refund.rs → services/refund.rs → jobs/refund_sync.rs
+Flow:      api/refund.rs → services/refund.rs → jobs/refund_sync.rs
 Files:     services/refund.rs: amount rules; jobs/refund_sync.rs: provider sync
 Rules:     Amounts are stored in minor units. [M-41]
 Affects:   invoices, mobile order screen
@@ -91,7 +91,9 @@ checked. Each file keeps its git blob id from when the page was written.
    If the notes need a retry anyway, the page errors go along.
 
 A job that handled external feedback (`tainted`) neither creates nor updates pages, and tainted notes are
-left out of the package of a job that writes pages.
+left out of the package of a job that writes pages. Neither does a job whose agents were shown a tainted note.
+Such a package also leaves out the title of a linked issue and glossary terms the user did not write, because
+both can carry text from outside. What the user puts in the request or the spec counts as the user's own.
 
 ## Giving pages to agents
 

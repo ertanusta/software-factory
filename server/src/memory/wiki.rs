@@ -26,6 +26,8 @@ const MAX_RULES: usize = 8;
 const STALE_RATIO: f64 = 0.3;
 /// Candidates checked for staleness when picking pages for a task
 const MAX_CANDIDATES: usize = 6;
+/// A larger file counts as changed
+const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PageFile {
@@ -300,19 +302,21 @@ pub struct CheckCtx<'a> {
     pub names: &'a [String],
 }
 
-/// Blob of a regular file on the job's branch, or on the checked-out branch if that one is gone
+/// Blob of a regular file on the job's branch. The checked-out branch counts only if that branch is gone: a
+/// file the job deleted must not be found there.
 async fn blob(ctx: &CheckCtx<'_>, repo: &str, path: &str) -> Option<String> {
     let root = PathBuf::from(&ctx.project.git.repos.iter().find(|r| r.rel_path == repo)?.root);
-    let refs = ctx.job.branch.iter().map(|b| format!("refs/heads/{b}")).chain(["HEAD".to_string()]);
-    for r in refs {
-        // `<mode> blob <sha>\t<path>`; a folder is a `tree`, a link has mode 120000
-        if let Ok(out) = git_out(&root, &["ls-tree", "--full-tree", &r, "--", path]).await
-            && let Some(sha) = out.strip_prefix("100").and_then(|o| o.split_once(" blob ")).and_then(|(_, o)| o.split_whitespace().next())
-        {
-            return Some(sha.to_string());
+    let mut tip = "HEAD".to_string();
+    if let Some(b) = &ctx.job.branch {
+        let r = format!("refs/heads/{b}");
+        if git_out(&root, &["rev-parse", "--verify", "-q", &r]).await.is_ok() {
+            tip = r;
         }
     }
-    None
+    // `<mode> blob <sha>\t<path>`; a folder is a `tree`, a link has mode 120000
+    let out = git_out(&root, &["ls-tree", "--full-tree", &tip, "--", path]).await.ok()?;
+    let (_, rest) = out.strip_prefix("100")?.split_once(" blob ")?;
+    rest.split_whitespace().next().map(str::to_string)
 }
 
 /// Checks one page and fills in its files' blobs; the error list is in English (it can go back to the
@@ -430,36 +434,41 @@ fn changed_much(old: &str, new: &str) -> bool {
     removed.max(added) as f64 > total.max(1) as f64 * STALE_RATIO
 }
 
-/// Ids of the pages that no longer describe the files under `base` (project folder or a slot worktree)
-pub async fn stale(base: &Path, pages: &[Page]) -> HashSet<i64> {
-    // Current blobs, with one git call per repository
-    let mut by_repo: HashMap<&str, Vec<&str>> = HashMap::new();
-    for f in pages.iter().flat_map(|p| &p.body.files) {
-        let paths = by_repo.entry(&f.repo).or_default();
-        if !paths.contains(&f.path.as_str()) && base.join(&f.repo).join(&f.path).is_file() {
-            paths.push(&f.path);
-        }
+/// Folder of each repository: the slot's worktrees, or the repositories themselves. (The project folder can be
+/// a subfolder of its repository; file paths always start at the repository root.)
+pub struct Dirs(HashMap<String, PathBuf>);
+
+impl Dirs {
+    pub fn new(project: &Project, slot: Option<&str>) -> Self {
+        let slot = slot.map(|s| project.slots.slot_path(project, s));
+        let dir = |r: &crate::model::RepoInfo| slot.as_ref().map_or_else(|| PathBuf::from(&r.root), |s| s.join(&r.rel_path));
+        Self(project.git.repos.iter().map(|r| (r.rel_path.clone(), dir(r))).collect())
     }
-    let mut now: HashMap<(&str, &str), String> = HashMap::new();
-    for (repo, paths) in &by_repo {
-        if paths.is_empty() {
-            continue;
-        }
-        let out = git_out(&base.join(repo), &[&["hash-object", "--"], &paths[..]].concat()).await.unwrap_or_default();
-        now.extend(paths.iter().zip(out.lines()).map(|(p, sha)| ((*repo, *p), sha.to_string())));
+}
+
+/// Whether the file is still close to the version the page was written for
+async fn still_fits(dir: &Path, f: &PageFile) -> bool {
+    let path = dir.join(&f.path);
+    if !tokio::fs::symlink_metadata(&path).await.is_ok_and(|m| m.is_file() && m.len() <= MAX_FILE_BYTES) {
+        return false;
     }
+    let Ok(now) = tokio::fs::read(&path).await else { return false };
+    // Hashed here and not with `git hash-object`: that runs filter commands from the repository's config
+    if crate::permissions::blob_id(&now, f.blob.len() == 64) == f.blob {
+        return true;
+    }
+    let old = git_out(dir, &["cat-file", "blob", &f.blob]).await;
+    old.is_ok_and(|o| !changed_much(&o, &String::from_utf8_lossy(&now)))
+}
+
+/// Ids of the pages that no longer describe the files
+pub async fn stale(dirs: &Dirs, pages: &[Page]) -> HashSet<i64> {
     let mut out = HashSet::new();
     for p in pages {
         for f in &p.body.files {
-            let ok = match now.get(&(f.repo.as_str(), f.path.as_str())) {
+            let ok = match dirs.0.get(&f.repo) {
+                Some(d) => still_fits(d, f).await,
                 None => false,
-                Some(sha) if *sha == f.blob => true,
-                Some(_) => {
-                    let dir = base.join(&f.repo);
-                    let old = git_out(&dir, &["cat-file", "blob", &f.blob]).await;
-                    let new = tokio::fs::read(dir.join(&f.path)).await;
-                    matches!((old, new), (Ok(o), Ok(n)) if !changed_much(&o, &String::from_utf8_lossy(&n)))
-                }
             };
             if !ok {
                 out.insert(p.id);
@@ -470,19 +479,35 @@ pub async fn stale(base: &Path, pages: &[Page]) -> HashSet<i64> {
     out
 }
 
-/// File paths a task plan names (`src/a.rs:12`, `` `web/x.ts` ``)
+/// File paths a task plan names (`src/a.rs:12`, `` `web/x.ts` ``). Brackets can belong to the path
+/// (`app/[id]/page.tsx`) or to the sentence, so both readings are kept.
 fn plan_paths(project: &Project, plan: &str) -> HashSet<(String, String)> {
-    plan.split(|c: char| c.is_whitespace() || "`'\"()[]{}<>,;|*".contains(c))
-        .filter_map(|t| t.split(':').next())
-        .map(|t| t.trim_end_matches('.').trim_start_matches("./"))
-        .filter(|t| t.contains(['.', '/']) && safe_rel(t))
-        .map(|t| super::search::split_path(project, t))
-        .map(|f| (f.repo, f.path))
-        .collect()
-}
-
-fn base_dir(project: &Project, slot: Option<&str>) -> PathBuf {
-    slot.map(|s| project.slots.slot_path(project, s)).unwrap_or_else(|| PathBuf::from(&project.path))
+    const WRAP: [char; 10] = ['(', ')', '[', ']', '{', '}', '<', '>', '.', '*'];
+    let words = plan.split(|c: char| c.is_whitespace() || "`'\"<>,;|*".contains(c));
+    let mut tokens: HashSet<&str> = HashSet::new();
+    for w in words {
+        tokens.insert(w);
+        tokens.insert(w.trim_matches(WRAP));
+        tokens.extend(w.split(|c: char| "()[]{}".contains(c)));
+    }
+    // A project folder inside a larger repository: a plan may name files from the project folder on
+    let inner = project.git.repos.iter().find(|r| r.rel_path == ".").and_then(|r| {
+        let inner = Path::new(&project.path).strip_prefix(&r.root).ok()?.to_str()?;
+        (!inner.is_empty()).then(|| inner.to_string())
+    });
+    let mut out = HashSet::new();
+    for t in tokens {
+        let t = t.split(':').next().unwrap_or_default().trim_end_matches('.').trim_start_matches("./");
+        if !t.contains(['.', '/']) || !safe_rel(t) {
+            continue;
+        }
+        let f = super::search::split_path(project, t);
+        if let Some(inner) = inner.as_ref().filter(|_| f.repo == ".") {
+            out.insert((f.repo.clone(), format!("{inner}/{}", f.path)));
+        }
+        out.insert((f.repo, f.path));
+    }
+    out
 }
 
 pub fn enabled(p: &Project) -> bool {
@@ -500,7 +525,7 @@ pub async fn for_task(state: &AppState, project: &Project, slot: Option<&str>, p
         tracing::warn!("wiki: could not read pages: {e:#}");
         vec![]
     });
-    let old = stale(&base_dir(project, slot), &pages).await;
+    let old = stale(&Dirs::new(project, slot), &pages).await;
     pages.retain(|p| !old.contains(&p.id));
     pages.truncate(MAX_PAGES);
     pages
@@ -515,7 +540,7 @@ pub async fn current(state: &AppState, project: &Project) -> Vec<Page> {
         tracing::warn!("wiki: could not read pages: {e:#}");
         vec![]
     });
-    let old = stale(&base_dir(project, None), &pages).await;
+    let old = stale(&Dirs::new(project, None), &pages).await;
     pages.retain(|p| !old.contains(&p.id));
     pages.truncate(MAX_LISTED);
     pages
@@ -625,7 +650,8 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn stale_when_changed_much_or_gone() {
         let d = tempfile::tempdir().unwrap();
-        git_project(d.path());
+        let proj = git_project(d.path());
+        let dirs = Dirs::new(&proj, None);
         let text: String = (0..20).map(|i| format!("line {i}\n")).collect();
         for f in ["same.rs", "little.rs", "much.rs", "gone.rs"] {
             std::fs::write(d.path().join(f), format!("{text}// {f}\n")).unwrap();
@@ -634,14 +660,14 @@ pub(crate) mod tests {
         git(d.path(), &["commit", "-qm", "x"]);
         let b = |f: &str| git(d.path(), &["rev-parse", &format!("HEAD:{f}")]);
         let pages: Vec<Page> = ["same.rs", "little.rs", "much.rs", "gone.rs"].iter().enumerate().map(|(i, f)| page(i as i64, body(f, &[(*f, &b(f))]))).collect();
-        assert!(stale(d.path(), &pages).await.is_empty());
+        assert!(stale(&dirs, &pages).await.is_empty());
         std::fs::write(d.path().join("little.rs"), format!("{text}// other\n")).unwrap();
         std::fs::write(d.path().join("much.rs"), "rewritten\n").unwrap();
         std::fs::remove_file(d.path().join("gone.rs")).unwrap();
-        assert_eq!(stale(d.path(), &pages).await, HashSet::from([2, 3]));
+        assert_eq!(stale(&dirs, &pages).await, HashSet::from([2, 3]));
         // The old version is not in git any more: any change counts
         let lost = [page(9, body("x", &[("little.rs", "0000000000000000000000000000000000000001")]))];
-        assert_eq!(stale(d.path(), &lost).await, HashSet::from([9]));
+        assert_eq!(stale(&dirs, &lost).await, HashSet::from([9]));
     }
 
     #[test]
@@ -651,7 +677,58 @@ pub(crate) mod tests {
         let got = plan_paths(&p, "Edit `src/a.rs:12-30` and ./web/b.ts, then (docs/c.md). Not /etc/passwd or ../x.rs, e.g. foo.");
         let has = |s: &str| got.contains(&(".".to_string(), s.to_string()));
         assert!(has("src/a.rs") && has("web/b.ts") && has("docs/c.md"), "{got:?}");
+        let got2 = plan_paths(&p, "Edit app/[id]/page.tsx:3 and (app/(shop)/cart.tsx).");
+        assert!(["app/[id]/page.tsx", "app/(shop)/cart.tsx"].iter().all(|f| got2.contains(&(".".to_string(), f.to_string()))), "{got2:?}");
         assert!(!got.iter().any(|(_, p)| p.contains("passwd") || p.contains("..")), "{got:?}");
+    }
+
+    #[tokio::test]
+    async fn project_inside_a_larger_repo() {
+        let d = tempfile::tempdir().unwrap();
+        let mut p = git_project(d.path());
+        std::fs::create_dir(d.path().join("app")).unwrap();
+        std::fs::write(d.path().join("app/a.rs"), "x\n").unwrap();
+        git(d.path(), &["add", "-A"]);
+        git(d.path(), &["commit", "-qm", "x"]);
+        p.path = d.path().join("app").to_string_lossy().into_owned();
+        let pages = [page(1, body("x", &[("app/a.rs", &git(d.path(), &["rev-parse", "HEAD:app/a.rs"]))]))];
+        assert!(stale(&Dirs::new(&p, None), &pages).await.is_empty());
+        for plan in ["Edit a.rs:1", "Edit app/a.rs:1"] {
+            assert!(plan_paths(&p, plan).contains(&(".".to_string(), "app/a.rs".to_string())), "{plan}");
+        }
+    }
+
+    #[tokio::test]
+    async fn stale_check_runs_no_repo_filter() {
+        let d = tempfile::tempdir().unwrap();
+        let p = git_project(d.path());
+        let sha = git(d.path(), &["rev-parse", "HEAD:README.md"]);
+        let ran = d.path().join("ran");
+        std::fs::write(d.path().join(".gitattributes"), "* filter=evil\n").unwrap();
+        for k in ["clean", "smudge"] {
+            git(d.path(), &["config", &format!("filter.evil.{k}"), &format!("touch {}; cat", ran.display())]);
+        }
+        std::fs::write(d.path().join("README.md"), "# t \n").unwrap();
+        let pages = [page(1, body("x", &[("README.md", &sha)]))];
+        assert!(stale(&Dirs::new(&p, None), &pages).await.is_empty());
+        assert!(!ran.exists());
+    }
+
+    #[tokio::test]
+    async fn file_deleted_on_the_job_branch_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let p = git_project(d.path());
+        git(d.path(), &["checkout", "-qb", "job"]);
+        git(d.path(), &["rm", "-q", "README.md"]);
+        git(d.path(), &["commit", "-qm", "rm"]);
+        git(d.path(), &["checkout", "-q", "main"]);
+        let mut j = job("j", "SF-1");
+        j.branch = Some("job".into());
+        let none = HashSet::new();
+        let ctx = CheckCtx { project: &p, job: &j, known: &[], notes: &none, names: &[] };
+        assert!(blob(&ctx, ".", "README.md").await.is_none());
+        git(d.path(), &["branch", "-qD", "job"]);
+        assert!(blob(&ctx, ".", "README.md").await.is_some(), "branch gone: the checked-out one counts");
     }
 
     #[test]

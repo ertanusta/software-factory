@@ -1379,7 +1379,7 @@ impl Orchestrator {
         let (review, test) = crate::agent::managed::subagent_models(project);
         // Project wiki: Analysis and Planning see the list of pages (development gets them with `task_show`)
         let wiki = if is_desk(stage) { crate::memory::wiki::current(state, project).await } else { vec![] };
-        let first_message = first.unwrap_or_else(|| {
+        let mut first_message = first.unwrap_or_else(|| {
             let mut m = default_first_message(project, job, stage);
             if memory_on && fix_task {
                 m.push_str("\n\n");
@@ -1389,12 +1389,13 @@ impl Orchestrator {
                 m.push_str("\n\n");
                 m.push_str(&prompts::answers_message(job));
             }
-            if !wiki.is_empty() {
-                m.push_str("\n\n");
-                m.push_str(&crate::memory::wiki::list_block(&wiki));
-            }
             m
         });
+        // Also when a new session starts from a handoff note or a user message
+        if resume.is_none() && !wiki.is_empty() {
+            first_message.push_str("\n\n");
+            first_message.push_str(&crate::memory::wiki::list_block(&wiki));
+        }
         let (tools, allowed) = match stage {
             AgentStage::Analysis | AgentStage::Planning => (runner::DESK_TOOLS, runner::DESK_ALLOWED.to_string()),
             AgentStage::Test => (runner::TEST_TOOLS, runner::TEST_ALLOWED.to_string()),
@@ -2422,12 +2423,38 @@ mod tests {
     }
 
     /// A job with a large context that asked a question and waits; threshold 1000.
-    async fn big_context_run(scenario: &str) -> (Harness, Job) {
+    async fn add_wiki_page(h: &Harness) {
+        use crate::memory::wiki;
+        let sha = wiki::tests::git(&h.dir.path().join("proj"), &["rev-parse", "HEAD:README.md"]);
+        let d = wiki::DraftPage { page: String::new(), body: wiki::tests::body("Readme", &[("README.md", &sha)]) };
+        let writer = Job::new("p1", "SF-0".into());
+        h.state.memory.with("p1", move |c| wiki::save(c, &writer, vec![d], chrono::Utc::now())).await.unwrap();
+    }
+
+    /// The last user message of the job's transcript
+    async fn last_user(h: &Harness, id: &str) -> String {
+        let t = h.state.transcripts.read(id, 50).await;
+        t.iter().filter_map(|i| match i { crate::agent::transcript::TranscriptItem::User { text, .. } => Some(text.clone()), _ => None }).next_back().unwrap()
+    }
+
+    #[tokio::test]
+    async fn handoff_session_gets_the_wiki_list_and_a_resumed_one_does_not() {
+        let (h, j) = big_context_run("ask-big-handoff", true).await;
+        let m = last_user(&h, &j.id).await;
+        assert!(m.contains("NOTE-123") && m.contains("- readme: Readme."), "{m}");
+        let (h, j) = big_context_run("ask-big", true).await;
+        let m = last_user(&h, &j.id).await;
+        assert!(m.contains("ANSWER-XYZ") && !m.contains("- readme:"), "{m}");
+    }
+
+    async fn big_context_run(scenario: &str, wiki: bool) -> (Harness, Job) {
         let h = harness_with(scenario, |s, p, url| {
             s.orch = Orchestrator::new_with(url, Some(Duration::ZERO), Duration::from_millis(50));
             p.pipeline.handoff_context_tokens = 1000;
+            p.pipeline.memory.wiki = wiki;
         })
         .await;
+        add_wiki_page(&h).await;
         h.state.orch.start(h.state.clone());
         let app = crate::api::router(h.state.clone());
         let (_, job) = call(&app, "POST", "/api/projects/p1/jobs", Some(json!({ "title": "x", "requirement": { "text": "do x" } }))).await;
@@ -2447,7 +2474,7 @@ mod tests {
 
     #[tokio::test]
     async fn big_context_with_handoff_starts_fresh() {
-        let (h, j) = big_context_run("ask-big-handoff").await;
+        let (h, j) = big_context_run("ask-big-handoff", false).await;
         assert_eq!(j.sessions.len(), 2);
         assert_eq!(j.sessions[0].context_tokens, Some(5000));
         let log = std::fs::read_to_string(&h.log).unwrap();
@@ -2455,6 +2482,7 @@ mod tests {
         let first = std::fs::read_to_string(format!("{}.first", h.log.display())).unwrap();
         let second = first.lines().nth(1).unwrap();
         assert!(second.contains("fresh session"), "{second}");
+        assert!(!second.contains("wiki"), "{second}");
         let t = h.state.transcripts.read(&j.id, 50).await;
         let user = t.iter().filter_map(|i| match i { crate::agent::transcript::TranscriptItem::User { text, .. } => Some(text.clone()), _ => None }).next_back().unwrap();
         assert!(user.contains("NOTE-123") && user.contains("ANSWER-XYZ"), "{user}");
@@ -2463,7 +2491,7 @@ mod tests {
 
     #[tokio::test]
     async fn big_context_without_handoff_resumes() {
-        let (h, j) = big_context_run("ask-big").await;
+        let (h, j) = big_context_run("ask-big", false).await;
         assert_eq!(j.sessions.len(), 2);
         let log = std::fs::read_to_string(&h.log).unwrap();
         assert_eq!(log.lines().collect::<Vec<_>>(), vec!["resume=", "resume=fake-1"]);
@@ -3338,13 +3366,9 @@ mod tests {
 
     #[tokio::test]
     async fn desk_sessions_see_the_wiki_list() {
-        use crate::memory::wiki;
         for on in [true, false] {
             let h = harness_with("ctx", |_, p, _| p.pipeline.memory.wiki = on).await;
-            let sha = wiki::tests::git(&h.dir.path().join("proj"), &["rev-parse", "HEAD:README.md"]);
-            let d = wiki::DraftPage { page: String::new(), body: wiki::tests::body("Readme", &[("README.md", &sha)]) };
-            let writer = Job::new("p1", "SF-0".into());
-            h.state.memory.with("p1", move |c| wiki::save(c, &writer, vec![d], chrono::Utc::now())).await.unwrap();
+            add_wiki_page(&h).await;
             let new = |j: &mut Job| {
                 j.title = "T".into();
             };

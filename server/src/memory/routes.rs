@@ -115,7 +115,7 @@ struct PageView {
 
 async fn wiki_view(s: &AppState, p: &Project) -> ApiResult<Json<Vec<PageView>>> {
     let pages = db(s, &p.id, |c| Ok(Ok(wiki::list(c)?))).await?;
-    let old = wiki::stale(std::path::Path::new(&p.path), &pages).await;
+    let old = wiki::stale(&wiki::Dirs::new(p, None), &pages).await;
     Ok(Json(pages.into_iter().map(|page| PageView { stale: old.contains(&page.id), page }).collect()))
 }
 
