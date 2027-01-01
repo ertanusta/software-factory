@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Jobs: stage strip, slots, job list and the selected job's panel (chat / browser / …).
 // Data comes from stores/jobs.ts (server + SSE).
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { onKeyStroke, useMediaQuery } from '@vueuse/core'
 import { toast } from 'vue-sonner'
@@ -9,7 +9,7 @@ import { Activity, Ban, Columns3, List, Play, Search, X, CircleCheck, MessageCir
 import { t } from '@/i18n'
 import { joinMeta, relativeTime } from '@/lib/format'
 import { api, type Job, type Stage } from '@/api'
-import { jobsState, openProject, upsertJob } from '@/stores/jobs'
+import { jobsState, openProject, upsertJob, refreshUnmerged } from '@/stores/jobs'
 import { appState } from '@/stores/app'
 import { visibleStages } from '@/lib/stages'
 import { allLabels, fold, matches, saveView, savedView, type JobsView } from '@/lib/board'
@@ -18,6 +18,7 @@ import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet'
 import AppShell from '@/components/layout/AppShell.vue'
 import PipelineStrip from '@/components/jobs/PipelineStrip.vue'
+import UnmergedLabel from '@/components/jobs/UnmergedLabel.vue'
 import JobBoard from '@/components/jobs/JobBoard.vue'
 import SlotBar from '@/components/jobs/SlotBar.vue'
 import JobDetail from '@/components/jobs/JobDetail.vue'
@@ -58,6 +59,12 @@ async function load() {
 }
 onMounted(load)
 watch(() => route.params.id, load)
+// Files of a finished job are recorded right after it is done, so those count too
+const finished = computed(() => jobs.value.filter(j => j.stage === 'done' && j.branch).map(j => `${j.id}${j.changedFiles ? '+' : ''}`).sort().join())
+watch([() => jobsState.projectId, finished], () => { if (finished.value) refreshUnmerged() }, { immediate: true })
+const onFocus = () => { if (finished.value) refreshUnmerged(false) }
+onMounted(() => window.addEventListener('focus', onFocus))
+onBeforeUnmount(() => window.removeEventListener('focus', onFocus))
 const wide = useMediaQuery('(min-width: 1280px)')
 
 const order: Record<Job['state'], number> = { question: 0, approval: 1, blocked: 2, running: 3, waiting: 4, failed: 5, done: 6 }
@@ -261,6 +268,7 @@ const dot: Record<Job['state'], string> = {
                   </p>
                 </div>
                 <span v-for="l in (j.labels ?? []).slice(0, 2)" :key="l" class="hidden max-w-24 shrink-0 truncate rounded bg-muted px-1.5 text-[10px] text-muted-foreground md:block">{{ l }}</span>
+                <UnmergedLabel :job="j" />
                 <span v-if="j.slot" class="grid size-5 shrink-0 place-items-center rounded bg-primary font-mono text-[10px] font-semibold text-primary-foreground" :title="slots.find(s => s.id === j.slot)?.name">{{ j.slot.slice(0, 2) }}</span>
                 <Button
                   v-if="j.stage === 'backlog'" variant="ghost" size="sm" :disabled="moving.has(j.id)" :aria-label="`${t('jobs.card.start')}: ${j.key}`"

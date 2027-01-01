@@ -31,6 +31,7 @@ mod skill_import;
 mod slots;
 mod store;
 mod ui;
+mod unmerged;
 mod update;
 mod usage;
 mod workspace;

@@ -1,5 +1,5 @@
 import { reactive } from 'vue'
-import { api, type Job, type SlotView, type TranscriptItem } from '@/api'
+import { api, type Job, type SlotView, type TranscriptItem, type Unmerged } from '@/api'
 import { forgetJob } from '@/stores/notify'
 
 /** Per-project job/slot state; kept current over SSE. Reset on switching projects. */
@@ -7,6 +7,8 @@ export const jobsState = reactive({
   projectId: null as string | null,
   jobs: [] as Job[],
   slots: [] as SlotView[],
+  /** Finished jobs not found in the project folder's branch, by job id */
+  unmerged: {} as Record<string, Unmerged>,
   transcripts: {} as Record<string, TranscriptItem[]>,
   loading: false,
 })
@@ -24,6 +26,20 @@ export async function refreshSlots() {
   } catch { /* refreshed on the next event */ }
 }
 
+let unmergedAt = 0
+
+/** Asked when the jobs page opens, when a job finishes, and when the user comes back to the window (they may have
+ * merged meanwhile, so at most every 30 s then) */
+export async function refreshUnmerged(force = true) {
+  const pid = jobsState.projectId
+  if (!pid || (!force && Date.now() - unmergedAt < 30_000)) return
+  unmergedAt = Date.now()
+  try {
+    const list = await api.unmerged(pid)
+    if (jobsState.projectId === pid) jobsState.unmerged = Object.fromEntries(list.map(u => [u.jobId, u]))
+  } catch { /* the labels stay as they were */ }
+}
+
 function scheduleSlots() {
   if (slotTimer) clearTimeout(slotTimer)
   slotTimer = setTimeout(() => { slotTimer = null; refreshSlots() }, 300)
@@ -35,6 +51,7 @@ export async function openProject(projectId: string) {
     jobsState.projectId = projectId
     jobsState.jobs = []
     jobsState.slots = []
+    jobsState.unmerged = {}
     jobsState.transcripts = {}
   }
   jobsState.loading = true

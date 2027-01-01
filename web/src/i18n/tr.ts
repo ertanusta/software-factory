@@ -1188,6 +1188,15 @@ export default {
       empty: 'Kayıt bulunamadı',
       link: '{key} kaydını bağla',
     },
+    unmerged: {
+      label: 'birleştirilmedi',
+      notFound: '{branch} içinde bulunamadı. Software Factory bunu kendiliğinden birleştirmez.',
+      overlaps: 'Birleştirilmemiş başka biten işler de aynı dosyaları değiştirdi:',
+      files: '{n} dosya',
+      copy: '{branch} dal adını kopyala',
+      copied: 'Dal adı kopyalandı',
+      copyFailed: 'Dal adı kopyalanamadı',
+    },
     test: {
       passed: 'Geçti',
       failed: 'Kaldı',

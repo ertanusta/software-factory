@@ -28,6 +28,7 @@ import TestReportPanel from './TestReportPanel.vue'
 import ChainPanel from './ChainPanel.vue'
 import ExternalLinkDialog from './ExternalLinkDialog.vue'
 import JobMemoryPanel from './JobMemoryPanel.vue'
+import UnmergedLabel from './UnmergedLabel.vue'
 import JobSummaryCard from './JobSummaryCard.vue'
 import { hasSummary } from '@/lib/summary'
 import { memoryEnabled } from '@/lib/memory'
@@ -236,6 +237,7 @@ const taskTone = { todo: 'text-muted-foreground', active: 'animate-pulse text-pr
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
+      <UnmergedLabel full :job="job" />
     </div>
 
     <!-- Tabs -->

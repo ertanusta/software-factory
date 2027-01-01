@@ -55,6 +55,8 @@ Pull requests are not opened until you add an **Open PR** step to the chain, in 
 - **Costs.** See what each task, stage, job and project cost, and pick a model per stage.
 - **Review on the diff.** The **Changes** tab of a job shows what it changed. Leave notes on lines and send
   them to the agent together.
+- **Not merged yet.** A finished job whose branch is not in your checked out branch carries a label, with other
+  such jobs that changed the same files.
 - **Usage limits.** The board shows how much of your Claude limits is used. New jobs can wait once a limit
   you set is reached.
 - **Notifications (optional).** The browser tells you when a job needs an answer or stops.

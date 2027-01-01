@@ -1,6 +1,6 @@
 import type {
   AppSettings, BrowserStatus, CreateJobInput, Job, SlotLease, SlotView, Stage, TranscriptItem, UpdateJobInput, ClaudeFile, ClaudeFiles, ContextBudget, MemoryLintReport, MemoryGuardStatus, MemoryAudit, MemoryModelsStatus, UpdateStatus, EvalReport, CreateProjectInput, DirListing, ExternalItem, ExternalScope, HomeInfo, IntegrationInput,
-  IntegrationUpdate, PathInspection, Project, ProjectDoc, DocRefreshStatus, RemoteConfigView, ResourceReport, SkillImportResult, UpdateProjectInput, Usage, JobDiff, ReviewNote,
+  IntegrationUpdate, PathInspection, Project, ProjectDoc, DocRefreshStatus, Unmerged, RemoteConfigView, ResourceReport, SkillImportResult, UpdateProjectInput, Usage, JobDiff, ReviewNote,
   JobMemory, ModelCatalog, MemoryHealth, MemoryNote, MemoryNotesParams, MemoryProposals, MemoryQueue, MemoryQueueItem, MemorySearchParams, MemoryTerm,
   NoteInput, NotePatch, ProposalAction, ScoredNote, SeedProposal, SeedView, TermInput, WikiPage,
 } from './types'
@@ -73,6 +73,7 @@ export const api = {
   rescanGit: (id: string) => req<Project>('POST', `/api/projects/${id}/git/rescan`),
   resources: (id: string) => req<ResourceReport>('GET', `/api/projects/${id}/resources`),
   analyze: (id: string) => req<Project>('POST', `/api/projects/${id}/analyze`),
+  unmerged: (id: string) => req<Unmerged[]>('GET', `/api/projects/${id}/unmerged`),
   docRefresh: (id: string) => req<DocRefreshStatus>('GET', `/api/projects/${id}/doc-refresh`),
   getDoc: (id: string) => req<ProjectDoc>('GET', `/api/projects/${id}/doc`),
   claudeFiles: (id: string) => req<ClaudeFiles>('GET', `/api/projects/${id}/claude`),

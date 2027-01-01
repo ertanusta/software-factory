@@ -59,6 +59,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/projects/{id}/remote-config/approve", post(approve_remote_config))
         .route("/api/projects/{id}/analyze", post(analyze))
         .route("/api/projects/{id}/doc", get(get_doc))
+        .route("/api/projects/{id}/unmerged", get(crate::unmerged::list))
         .route("/api/projects/{id}/doc-refresh", get(crate::doc_refresh::status))
         .route("/api/projects/{id}/claude", get(list_claude_files))
         .route("/api/projects/{id}/context-budget", get(context_budget))

@@ -627,6 +627,8 @@ export interface Job {
   chainNode?: string | null
   /** PRs opened by the open-PR node (per repo) */
   prs?: PrRef[]
+  /** Files the branch changed, recorded when the job finished */
+  changedFiles?: { at: string } | null
   /** Linked external record */
   external?: ExternalRef | null
   /** Read status while on a Wait node */
@@ -904,6 +906,15 @@ export interface PipelineSettings {
   memory?: MemorySettings
   /** Automatic refresh of the project documents (may be absent in old responses → off) */
   docRefresh?: { enabled: boolean; jobs: number }
+}
+
+/** Finished job whose work was not found in the branch the project folder has checked out */
+export interface Unmerged {
+  jobId: string
+  branch: string
+  into: string
+  /** Other finished, unmerged jobs that changed the same files */
+  overlaps: { jobId: string; key: string; count: number; files: string[] }[]
 }
 
 /** Jobs finished since the project documents were written */

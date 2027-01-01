@@ -1190,6 +1190,15 @@ const en: typeof tr = {
       empty: 'No items found',
       link: 'Link {key}',
     },
+    unmerged: {
+      label: 'not merged',
+      notFound: 'Not found in {branch}. Software Factory does not merge it by itself.',
+      overlaps: 'Other finished jobs that are not merged changed the same files:',
+      files: 'files: {n}',
+      copy: 'Copy branch name {branch}',
+      copied: 'Branch name copied',
+      copyFailed: 'Could not copy the branch name',
+    },
     test: {
       passed: 'Passed',
       failed: 'Failed',

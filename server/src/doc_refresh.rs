@@ -1,9 +1,6 @@
 //! Keeps the project documents (PROJECT.md, subproject documents) from going stale: counts the jobs finished
 //! since they were written and, if the project wants it, runs the project analysis again by itself.
 
-use std::collections::HashSet;
-use std::path::Path;
-
 use axum::Json;
 use axum::extract::{Path as UrlPath, State};
 use chrono::{DateTime, Duration, Utc};
@@ -11,7 +8,6 @@ use serde::Serialize;
 
 use crate::api::AppState;
 use crate::error::ApiResult;
-use crate::git::git_out;
 use crate::jobs::model::{Job, Stage};
 use crate::model::{Project, Run, RunStatus};
 
@@ -40,30 +36,15 @@ fn finished_since<'a>(project: &Project, jobs: &'a [Job]) -> Vec<&'a Job> {
         .collect()
 }
 
-/// Is the job's work in what is checked out in the project folder: its branch was merged there, or the files
-/// it changed are the same there (a squash merge). A deleted branch cannot be checked and counts as merged.
-async fn in_project_folder(project: &Project, job: &Job) -> bool {
-    let Some(branch) = &job.branch else { return true };
-    let branch = format!("refs/heads/{branch}");
-    for repo in &project.git.repos {
-        let root = Path::new(&repo.root);
-        if git_out(root, &["rev-parse", "--verify", "-q", &branch]).await.is_err() || git_out(root, &["merge-base", "--is-ancestor", &branch, "HEAD"]).await.is_ok() {
-            continue;
-        }
-        let names = async |range: String| git_out(root, &["diff", "--name-only", "--no-renames", "--no-ext-diff", "--no-textconv", &range, "--"]).await;
-        let (Ok(changed), Ok(differs)) = (names(format!("HEAD...{branch}")).await, names(format!("HEAD..{branch}")).await) else { return false };
-        let differs: HashSet<&str> = differs.lines().collect();
-        if changed.lines().any(|f| differs.contains(f)) {
-            return false;
-        }
-    }
-    true
-}
-
 async fn count(project: &Project, jobs: &[Job]) -> Finished {
     let mut out = Finished::default();
-    for j in finished_since(project, jobs) {
-        if in_project_folder(project, j).await {
+    let finished = finished_since(project, jobs);
+    if finished.is_empty() {
+        return out;
+    }
+    let merges = crate::unmerged::Merges::read(project).await;
+    for j in finished {
+        if merges.contains(j).await {
             out.jobs += 1;
         } else {
             out.not_merged += 1;
@@ -123,6 +104,7 @@ pub async fn tick(state: &AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
     use crate::agent::testutil::{Harness, harness_with};
     use crate::git::git_out_blocking as git;
     use crate::jobs::model::{DocRefresh, JobState};

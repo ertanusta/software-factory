@@ -5,6 +5,7 @@ import { computed, ref } from 'vue'
 import { Check, MessageCircleQuestion, Play, Undo2 } from 'lucide-vue-next'
 import type { Job, PipelineSettings, Stage } from '@/api'
 import { t } from '@/i18n'
+import UnmergedLabel from './UnmergedLabel.vue'
 import { joinMeta, relativeTime } from '@/lib/format'
 import { stateLabel } from '@/lib/chain'
 import { needsAnswer } from '@/lib/questions'
@@ -98,6 +99,7 @@ const quiet = 'text-muted-foreground hover:bg-accent hover:text-foreground'
                 <span v-for="l in j.labels" :key="l" class="max-w-full truncate rounded bg-muted px-1 text-[10px] text-muted-foreground">{{ l }}</span>
               </p>
               <p class="mt-0.5 truncate text-[11px] text-muted-foreground" :title="j.note">{{ meta(j) }}</p>
+              <UnmergedLabel :job="j" />
               <div v-if="j.stage === 'backlog' || canBacklog(j) || needsAnswer(j)" class="mt-1 flex flex-wrap items-center gap-1 pointer-coarse:gap-3">
                 <template v-if="j.stage === 'backlog'">
                   <button type="button" :class="act" class="bg-primary/10 text-primary hover:bg-primary/20" :disabled="busy.has(j.id)" :aria-label="`${t('jobs.card.start')}: ${j.key}`" @click.stop="emit('start', j)"><Play class="size-3" /> {{ t('jobs.card.start') }}</button>
