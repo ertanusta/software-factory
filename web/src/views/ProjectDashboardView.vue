@@ -37,6 +37,14 @@ watch(id, async (v) => {
   }
 }, { immediate: true })
 
+// ---------- project documents ----------
+const finishedJobs = ref(0)
+const doneCount = computed(() => jobsState.projectId !== id.value ? 0 : jobsState.jobs.filter(j => j.stage === 'done').length)
+watch([id, () => a.value?.status, doneCount], async ([v]) => {
+  const s = await api.docRefresh(v).catch(() => null)
+  if (v === id.value) finishedJobs.value = s?.offer ? s.jobs : 0
+}, { immediate: true })
+
 // ---------- runs ----------
 const runs = computed(() => [...(project.value?.runs ?? [])].reverse())
 const runningRuns = computed(() => runs.value.filter(r => r.status === 'running'))
@@ -115,7 +123,8 @@ const rerunning = ref(false)
 async function rerun() {
   rerunning.value = true
   try {
-    upsertProject(await api.analyze(id.value))
+    // The new state comes with the events; the reply could overwrite a newer one
+    await api.analyze(id.value)
   } catch (e) {
     toast.error((e as Error).message)
   } finally {
@@ -146,6 +155,14 @@ async function rerun() {
           </Button>
         </div>
       </header>
+
+      <div v-if="finishedJobs && a.status !== 'running'" class="flex items-center gap-2 rounded-lg border bg-card px-3 py-1.5" data-testid="doc-refresh">
+        <FileText class="size-3.5 shrink-0 text-muted-foreground" />
+        <p class="min-w-0 flex-1 text-xs text-muted-foreground">{{ t('dashboard.docsOld', { n: finishedJobs }) }}</p>
+        <Button variant="outline" size="sm" class="h-7 shrink-0" :disabled="rerunning" @click="rerun">
+          <LoaderCircle v-if="rerunning" class="animate-spin" /><RotateCcw v-else /> {{ t('dashboard.docsRefresh') }}
+        </Button>
+      </div>
 
       <SeedCard v-if="a.status === 'done'" offer :project-id="project.id" :enabled="memoryEnabled(project)" />
 

@@ -215,6 +215,8 @@ export default {
     rerun: 'Yeniden incele',
   },
   dashboard: {
+    docsOld: 'Proje son incelendiğinden beri {n} iş bitti; PROJECT.md güncelliğini yitirmiş olabilir.',
+    docsRefresh: 'Yenile',
     running: 'Çalışan',
     queued: 'Bekleyen',
     cost: 'Maliyet',
@@ -719,6 +721,10 @@ export default {
     memoryWindows: { always: 'Her zaman (iş yokken)', offHours: 'Yalnız mesai dışı (hafta içi 18:00–08:00 ve hafta sonu)' },
     wiki: 'Proje wikisi',
     wikiHint: 'Projenin her alanı için kısa bir sayfa tutar ve ajanlara ilgili olanları verir; böylece daha az arama yaparlar.',
+    docRefresh: 'Proje belgelerini otomatik yenile',
+    docRefreshHint: 'Bu kadar iş bittikten sonra, başka bir şey çalışmıyorken projeyi yeniden inceler. Her yenileme token harcar. Proje klasörünü okur; bu yüzden yalnızca oraya birleştirilmiş işler sayılır.',
+    docRefreshJobs: 'iş',
+    docRefreshRange: '1 ile 50 arasında bir tam sayı gir.',
     guardrails: {
       title: 'Ajan korkulukları',
       screenInput: 'Dış yorumları süz',

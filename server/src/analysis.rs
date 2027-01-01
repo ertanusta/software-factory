@@ -389,7 +389,18 @@ fn claude_args(cfg: &AnalysisConfig, prompt: &str) -> Vec<String> {
 
 /// Starts the analysis in the background. Returns false if it is already running.
 pub async fn start(store: Store, cfg: AnalysisConfig, id: String) -> anyhow::Result<bool> {
+    launch(store, cfg, id, false).await
+}
+
+/// The same analysis started by SF itself (`doc_refresh`): it renews the documents only. The slot settings and
+/// the last suggestion stay as they are, and if it fails the previous result does too.
+pub async fn refresh(store: Store, cfg: AnalysisConfig, id: String) -> anyhow::Result<bool> {
+    launch(store, cfg, id, true).await
+}
+
+async fn launch(store: Store, cfg: AnalysisConfig, id: String, auto: bool) -> anyhow::Result<bool> {
     let mut already_running = false;
+    let mut previous = None;
     let run_id = uuid::Uuid::new_v4().to_string();
     store
         .update(&id, |p| {
@@ -413,6 +424,7 @@ pub async fn start(store: Store, cfg: AnalysisConfig, id: String) -> anyhow::Res
                 usage: None,
                 error: None,
             });
+            previous = auto.then(|| p.analysis.clone());
             p.analysis = Analysis {
                 status: AnalysisStatus::Running,
                 model: Some(cfg.model.clone()),
@@ -426,6 +438,7 @@ pub async fn start(store: Store, cfg: AnalysisConfig, id: String) -> anyhow::Res
                 relations: p.analysis.relations.clone(),
                 workspace: p.analysis.workspace.clone(),
                 workspace_applied: p.analysis.workspace_applied,
+                documented_at: p.analysis.documented_at,
                 ..Default::default()
             };
         })
@@ -456,26 +469,35 @@ pub async fn start(store: Store, cfg: AnalysisConfig, id: String) -> anyhow::Res
                         a.relations = out.relations;
                         a.doc_path = Some(out.doc.to_string_lossy().into_owned());
                         a.cost_usd = out.cost;
+                        a.documented_at = a.started_at;
                         a.activity.push(ActivityItem { at: finished, text: tr!("Analiz tamamlandı", "Analysis complete") });
-                        // Slot layout: the suggestion is applied directly if the user has not set it by hand
-                        a.workspace_applied = false;
-                        let mut suggestion = out.workspace;
-                        if let Some(w) = suggestion.as_mut() {
-                            crate::workspace::clean_suggestion(w);
-                        }
-                        if let Some(w) = &suggestion
-                            && !p.slots_customized {
-                                match p.slots.apply(w) {
-                                    Ok(()) => a.workspace_applied = true,
-                                    Err(e) => tracing::warn!(project = %p.id, "could not apply slot suggestion: {}", e.message),
-                                }
+                        if !auto {
+                            // Slot layout: the suggestion is applied directly if the user has not set it by hand
+                            a.workspace_applied = false;
+                            let mut suggestion = out.workspace;
+                            if let Some(w) = suggestion.as_mut() {
+                                crate::workspace::clean_suggestion(w);
                             }
-                        p.analysis.workspace = suggestion;
+                            if let Some(w) = &suggestion
+                                && !p.slots_customized {
+                                    match p.slots.apply(w) {
+                                        Ok(()) => a.workspace_applied = true,
+                                        Err(e) => tracing::warn!(project = %p.id, "could not apply slot suggestion: {}", e.message),
+                                    }
+                                }
+                            p.analysis.workspace = suggestion;
+                        }
                     }
                     Err(e) => {
                         tracing::warn!(project = %p.id, "analysis failed: {e:#}");
-                        a.status = AnalysisStatus::Failed;
-                        a.error = Some(format!("{e:#}"));
+                        match previous {
+                            // The run keeps the error
+                            Some(before) => *a = before,
+                            None => {
+                                a.status = AnalysisStatus::Failed;
+                                a.error = Some(format!("{e:#}"));
+                            }
+                        }
                     }
                 }
                 if let Some(r) = p.run_mut(&run_id) {

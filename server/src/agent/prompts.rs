@@ -282,15 +282,19 @@ pub fn system_prompt(stage: AgentStage, project: &Project, lang: Language, revie
 }
 
 fn wrap(stage: AgentStage, project: &Project, lang: Language, body: &str) -> String {
+    let copies = if stage == AgentStage::Test { "" } else { SF_COPIES };
     format!(
         "You are running inside Software Factory as the {stage} agent for project \"{name}\". \
 Software Factory owns state, slots and shell work; you talk to it only through its tools (`mcp__sf__*`, called by their short names below). \
-Keep tool output small.\n\n{body}\n{lang_line}\n",
+Keep tool output small.\n\n{body}{copies}\n{lang_line}\n",
         stage = stage.name(),
         name = project.name,
         lang_line = language_line(lang),
     )
 }
+
+/// For every stage that plans or makes changes: the files SF copies into the slot (`workspace::SF_FILES`)
+const SF_COPIES: &str = "`.claude/PROJECT.md`, `.claude/subprojects/`, `.claude/sf-rules.md`, `.claude/settings.local.json`, the `sf-*` agents and the `software-factory` skill are read-only copies kept up to date outside the job, unless the repository tracks them: do not edit them and do not list them in a spec or plan as files to change.\n";
 
 /// Note: the job key in the shared opening sentence is given in the first message.
 pub fn first_message(stage: AgentStage, job: &Job) -> String {
@@ -452,6 +456,20 @@ mod tests {
                 );
                 assert!(!all.chars().any(|c| "ğşıçöüĞŞİÇÖÜ".contains(c)), "{stage:?} {lang:?}");
             }
+        }
+    }
+
+    #[test]
+    fn sf_copies_are_named_as_read_only() {
+        let p = project("/tmp/x");
+        for stage in STAGES {
+            let s = system_prompt(stage, &p, Language::En, "a", "b");
+            // the test agent has no editing tools
+            assert_eq!(s.matches(SF_COPIES).count(), usize::from(stage != AgentStage::Test), "{stage:?}");
+        }
+        for f in crate::workspace::SF_FILES {
+            let named = if f.contains("/agents/sf-") { "`sf-*` agents" } else { f.trim_start_matches(".claude/skills/").trim_end_matches('/') };
+            assert!(SF_COPIES.contains(named), "{f}");
         }
     }
 

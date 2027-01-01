@@ -889,6 +889,16 @@ export interface PipelineSettings {
   askNodeCommands?: string[]
   /** Project job memory (may be absent in old projects → default) */
   memory?: MemorySettings
+  /** Automatic refresh of the project documents (may be absent in old responses → off) */
+  docRefresh?: { enabled: boolean; jobs: number }
+}
+
+/** Jobs finished since the project documents were written */
+export interface DocRefreshStatus {
+  jobs: number
+  /** Finished, but not merged into the project folder */
+  notMerged: number
+  offer: boolean
 }
 
 // ---------- project job memory ----------
