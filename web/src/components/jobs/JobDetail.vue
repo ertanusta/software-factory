@@ -16,7 +16,7 @@ import { canBacklog, firstStage, isCard } from '@/lib/board'
 import { nodeName, runsWithoutAgent, stateLabel } from '@/lib/chain'
 import { Button } from '@/components/ui/button'
 import {
-  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import MarkdownDoc from '@/components/analysis/MarkdownDoc.vue'
 import CardPanel from './CardPanel.vue'
@@ -24,6 +24,8 @@ import ChatPanel from './ChatPanel.vue'
 import BrowserPanel from './BrowserPanel.vue'
 import DiffPanel from './DiffPanel.vue'
 import AnalysisPanel from './AnalysisPanel.vue'
+import AutoApprovals from './AutoApprovals.vue'
+import DeleteJobDialog from './DeleteJobDialog.vue'
 import ReleaseSlotDialog from './ReleaseSlotDialog.vue'
 import TestReportPanel from './TestReportPanel.vue'
 import ChainPanel from './ChainPanel.vue'
@@ -157,6 +159,9 @@ async function assign(slotId: string) {
   }
 }
 const releaseOpen = ref(false)
+const deleteOpen = ref(false)
+/** The server refuses while something runs */
+const canDelete = computed(() => !['running', 'question'].includes(props.job.state))
 
 // Plan: in the planning stage all tasks start expanded, later only the active one
 const planToggled = ref(new Map<string, boolean>())
@@ -201,6 +206,10 @@ const taskTone = { todo: 'text-muted-foreground', active: 'animate-pulse text-pr
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start" class="w-44">
             <DropdownMenuItem v-for="s in STAGES.filter(x => x !== job.stage)" :key="s" class="text-xs" @select="moveTo(s)">{{ moveLabel(s) }}</DropdownMenuItem>
+            <template v-if="canDelete">
+              <DropdownMenuSeparator />
+              <DropdownMenuItem variant="destructive" class="text-xs" @select="deleteOpen = true">{{ t('jobs.delete.action') }}</DropdownMenuItem>
+            </template>
           </DropdownMenuContent>
         </DropdownMenu>
         <span v-if="job.stage !== 'backlog'" class="rounded bg-muted px-1.5 py-0.5 text-muted-foreground" :class="job.state === 'running' && 'bg-primary/10 text-primary'">{{ stateLabel(job, pipeline) }}<template v-if="job.state === 'running' && modelLabel && !runsWithoutAgent(job, pipeline)"> · <span class="font-mono">{{ modelLabel }}</span></template></span>
@@ -276,6 +285,7 @@ const taskTone = { todo: 'text-muted-foreground', active: 'animate-pulse text-pr
           </summary>
           <div class="mt-1.5 border-t pt-1.5"><MarkdownDoc compact :source="job.handoff.text" /></div>
         </details>
+        <AutoApprovals v-if="job.autoApprovals" :key="job.id" :job="job" />
         <p v-if="!events.length" class="text-[13px] text-muted-foreground">{{ t('jobs.noEvents') }}</p>
         <ol v-else class="relative space-y-2.5 border-l pl-4">
           <li v-for="(e, i) in events" :key="i" class="relative text-[13px]">
@@ -331,6 +341,7 @@ const taskTone = { todo: 'text-muted-foreground', active: 'animate-pulse text-pr
       </template>
     </div>
 
+    <DeleteJobDialog v-model:open="deleteOpen" :job="job" :slot-id="slot?.id ?? null" @deleted="emit('close')" />
     <ReleaseSlotDialog v-model:open="releaseOpen" :slot-id="slot?.id ?? null" />
     <ExternalLinkDialog v-if="project" v-model:open="externalOpen" :project="project" :job="job" @linked="upsertJob" />
   </div>

@@ -578,6 +578,15 @@ export interface JobEvent {
   at: string
   text: string
   tone: 'info' | 'ok' | 'warn' | 'error'
+  /** Allowed by autonomous mode; only the latest of these are among the events */
+  auto?: boolean
+}
+
+/** Command or edit that autonomous mode allowed, never cut */
+export interface Approval {
+  at: string
+  stage: Stage
+  command: string
 }
 
 export interface Job {
@@ -631,6 +640,8 @@ export interface Job {
   prs?: PrRef[]
   /** Files the branch changed, recorded when the job finished */
   changedFiles?: { at: string } | null
+  /** How many commands and edits autonomous mode allowed */
+  autoApprovals?: number
   /** Linked external record */
   external?: ExternalRef | null
   /** Read status while on a Wait node */
