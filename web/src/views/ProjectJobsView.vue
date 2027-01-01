@@ -5,7 +5,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { onKeyStroke, useMediaQuery } from '@vueuse/core'
 import { toast } from 'vue-sonner'
-import { Activity, Ban, Columns3, List, Play, Search, X, CircleCheck, MessageCircleQuestion, MessageSquare, Plus } from 'lucide-vue-next'
+import { Activity, Ban, Bot, Columns3, List, Play, Search, X, CircleCheck, MessageCircleQuestion, MessageSquare, Plus } from 'lucide-vue-next'
 import { t } from '@/i18n'
 import { joinMeta, relativeTime } from '@/lib/format'
 import { api, type Job, type Stage } from '@/api'
@@ -163,7 +163,13 @@ const dot: Record<Job['state'], string> = {
       <div class="min-w-0 space-y-3 px-3 py-4 sm:px-5 xl:overflow-y-auto">
         <header class="flex flex-wrap items-start gap-x-3 gap-y-2">
           <div class="min-w-0 flex-1">
-            <h1 class="text-lg font-semibold tracking-tight sm:text-xl">{{ t('jobs.title') }}</h1>
+            <h1 class="flex flex-wrap items-center gap-2 text-lg font-semibold tracking-tight sm:text-xl">
+              {{ t('jobs.title') }}
+              <RouterLink
+                v-if="pipeline?.autonomous" :to="`/projects/${route.params.id}/settings?tab=pipeline`" :title="t('autonomous.badgeHint')" data-testid="autonomous-badge"
+                class="touch-area inline-flex items-center gap-1 rounded bg-warning/15 px-1.5 py-0.5 text-[11px] font-medium tracking-normal text-warning hover:bg-warning/25"
+              ><Bot class="size-3" /> {{ t('autonomous.badge') }}</RouterLink>
+            </h1>
             <p class="text-xs text-muted-foreground">{{ t('jobs.subtitle') }}</p>
           </div>
           <div class="flex gap-1.5">

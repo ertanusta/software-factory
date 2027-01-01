@@ -57,6 +57,8 @@ Pull requests are not opened until you add an **Open PR** step to the chain, in 
   them to the agent together.
 - **Not merged yet.** A finished job whose branch is not in your checked out branch carries a label, with other
   such jobs that changed the same files.
+- **Autonomous mode (off by default).** After planning, everyday commands are allowed and questions are answered with the
+  recommended option, without asking you. Risky or unknown commands still ask. It is a filter, not a sandbox.
 - **Usage limits.** The board shows how much of your Claude limits is used. New jobs can wait once a limit
   you set is reached.
 - **Notifications (optional).** The browser tells you when a job needs an answer or stops.

@@ -506,6 +506,8 @@ export interface Question {
   options: QuestionOption[]
   multi: boolean
   answer?: string[] | null
+  /** Answered by autonomous mode with the recommended options */
+  auto?: boolean
   /** Stage the question was asked in (absent in old records → analysis) */
   stage?: Stage | null
 }
@@ -869,6 +871,8 @@ export interface GuardrailSettings {
 }
 
 export interface PipelineSettings {
+  /** Answers permission requests and questions after Planning by itself; changed only through `api.setAutonomous` */
+  autonomous?: boolean
   /** Defaults of the same choices on a new job */
   runAnalysis?: boolean
   runPlanning?: boolean

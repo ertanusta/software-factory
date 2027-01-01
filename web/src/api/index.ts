@@ -62,6 +62,7 @@ export const api = {
   listProjects: () => req<Project[]>('GET', '/api/projects'),
   getProject: (id: string) => req<Project>('GET', `/api/projects/${id}`),
   createProject: (input: CreateProjectInput) => req<Project>('POST', '/api/projects', input),
+  setAutonomous: (id: string, enabled: boolean) => req<Project>('PUT', `/api/projects/${id}/autonomous`, { enabled }),
   updateProject: (id: string, input: UpdateProjectInput) => req<Project>('PATCH', `/api/projects/${id}`, input),
   /** ssh/credential settings the repos use for remote operations (secret parts masked) */
   /** `reveal`: this repo's values are returned unmasked (in this response only) */

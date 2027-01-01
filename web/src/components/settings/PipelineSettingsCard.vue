@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { chainErrors } from '@/lib/chain'
+import AutonomousSetting from './AutonomousSetting.vue'
 import ChainCard from './ChainCard.vue'
 
 const props = defineProps<{ project: Project }>()
@@ -40,7 +41,12 @@ const guardrailNumbers = [
   { key: 'maxFeedbackRounds', id: 'maxFeedbackRounds' },
   { key: 'maxNotesPerAuthor', id: 'maxNotesPerAuthor' },
 ] as const
-watch(() => props.project.pipeline, v => (form.value = clone(v)), { deep: true })
+const own = (p: PipelineSettings) => JSON.stringify({ ...clone(p), autonomous: undefined })
+watch(() => props.project.pipeline, (v, old) => {
+  // Autonomous mode is switched on its own: what is being edited here stays
+  if (own(v) === own(old)) form.value.autonomous = v.autonomous
+  else form.value = clone(v)
+})
 const dirty = computed(() => JSON.stringify(form.value) !== JSON.stringify(clone(props.project.pipeline)))
 
 type TransitionKey = 'analysisToPlanning' | 'planningToDevelopment' | 'developmentToTest' | 'testToDone' | 'testFailureToDevelopment'
@@ -166,6 +172,8 @@ async function save() {
           </ul>
           <p class="field-hint mt-1">{{ t('pipeline.transitionsHint') }}</p>
         </div>
+
+        <AutonomousSetting :project="project" />
 
         <!-- Development stages -->
         <div>
