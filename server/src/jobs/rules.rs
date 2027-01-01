@@ -13,6 +13,10 @@ pub enum Action {
     Ask(Vec<Question>),
     Answer(Vec<(String, Vec<String>)>),
     Start,
+    /// The user starts a Backlog card: it moves to its first stage
+    LeaveBacklog,
+    /// The user changes the analysis/planning choices. `busy`: an agent is attached to the job
+    Choose { analysis: Option<bool>, planning: Option<bool>, busy: bool },
     /// The user wrote from the chat: with no agent, the job runs again by resuming the session
     Resume,
     SetPhase(Phase),
@@ -69,6 +73,7 @@ impl From<RuleError> for ApiError {
 
 fn stage_name(s: Stage) -> String {
     match s {
+        Stage::Backlog => "Backlog".to_string(),
         Stage::Analysis => tr!("Analiz", "Analysis"),
         Stage::Planning => tr!("Planlama", "Planning"),
         Stage::Development => tr!("Geliştirme", "Development"),
@@ -92,6 +97,79 @@ fn advance(job: &mut Job, to: Stage, pipeline: &PipelineSettings) {
     }
     let tone = if to == Stage::Done { EventTone::Ok } else { EventTone::Info };
     job.push_event(tr!("{} aşamasına geçti", "Moved to {}", stage_name(to)), tone);
+}
+
+/// The request text is needed before any stage can start
+pub fn check_request(r: &Requirement) -> Result<(), RuleError> {
+    if r.text.trim().is_empty() {
+        return Err(RuleError::Invalid(err_tr!("Başlatmadan önce isteri yazın", "Write the requirement before starting the job")));
+    }
+    Ok(())
+}
+
+/// Spec of a job without analysis. It goes to agents, so the labels are English.
+fn spec_from_request(r: &Requirement) -> String {
+    let mut s = r.text.trim().to_string();
+    let criteria: Vec<&str> = r.criteria.iter().map(|c| c.trim()).filter(|c| !c.is_empty()).collect();
+    if !criteria.is_empty() {
+        s.push_str("\n\n## Acceptance criteria\n");
+        for c in criteria {
+            s.push_str(&format!("\n- {c}"));
+        }
+    }
+    if !r.repos.is_empty() {
+        s.push_str(&format!("\n\nRepositories: {}", r.repos.join(", ")));
+    }
+    s
+}
+
+/// Planning is off: a single task with the spec as its plan, then Development
+fn skip_planning(job: &mut Job, pipeline: &PipelineSettings) {
+    let task = Task {
+        id: uuid::Uuid::new_v4().to_string(),
+        key: gate::next_task_key(job),
+        title: job.title.clone(),
+        plan: job.spec.clone().unwrap_or_default(),
+        state: TaskState::Todo,
+        depends_on: vec![],
+        commit: None,
+        note: None,
+        fix: false,
+        summary: None,
+        tainted: job.taint.is_some(),
+    };
+    job.tasks.push(task);
+    job.push_event(tr!("Planlama atlandı; iş tek parça olarak geliştirilecek", "Planning skipped; the job is developed as a single task"), EventTone::Info);
+    advance(job, Stage::Development, pipeline);
+}
+
+/// Puts a job that has not started yet into its first stage, following its analysis/planning choices.
+pub fn begin(job: &mut Job, pipeline: &PipelineSettings) -> Result<(), RuleError> {
+    check_request(&job.requirement)?;
+    job.note.clear();
+    let first = job.first_stage();
+    if first == Stage::Analysis {
+        advance(job, first, pipeline);
+        return Ok(());
+    }
+    job.spec = Some(spec_from_request(&job.requirement));
+    job.push_event(tr!("Analiz atlandı; ister olduğu gibi kullanılacak", "Analysis skipped; the requirement is used as it is"), EventTone::Info);
+    if first == Stage::Development {
+        skip_planning(job, pipeline);
+    } else {
+        advance(job, first, pipeline);
+    }
+    Ok(())
+}
+
+/// Moves a job past the stage it is leaving: to `next_stage_of`, with the single task if Planning is off.
+fn leave_stage(job: &mut Job, pipeline: &PipelineSettings) {
+    if job.stage == Stage::Analysis && !job.run_planning {
+        skip_planning(job, pipeline);
+    } else {
+        let next = pipeline.next_stage_of(job).expect("every stage except Done has a next stage");
+        advance(job, next, pipeline);
+    }
 }
 
 /// Actions that get past the lock: Block/Fail and the check decisions (Approve / Revert)
@@ -129,7 +207,42 @@ pub fn apply(job: &mut Job, action: Action, pipeline: &PipelineSettings) -> Resu
     if job.guardrail.is_some() && !guardrail_exempt(&action) {
         return Err(guardrail_locked());
     }
+    // Nothing runs in the Backlog and nothing can stop there
+    if job.stage == Stage::Backlog && !matches!(action, Action::LeaveBacklog | Action::Move(_) | Action::Choose { .. }) {
+        return Err(RuleError::Conflict(err_tr!("İş Backlog'da; önce başlatın", "The job is in the Backlog; start it first")));
+    }
     match action {
+        Action::LeaveBacklog => {
+            if job.stage != Stage::Backlog {
+                return Err(RuleError::Conflict(err_tr!("İş Backlog'da değil", "The job is not in the Backlog")));
+            }
+            begin(job, pipeline)?;
+        }
+        Action::Choose { analysis, planning, busy } => {
+            let analysis = analysis.filter(|v| *v != job.run_analysis);
+            let planning = planning.filter(|v| *v != job.run_planning);
+            if analysis.is_none() && planning.is_none() {
+                return Ok(());
+            }
+            let started = job.state != S::Waiting || busy || job.sessions.iter().any(|s| s.stage == job.stage);
+            if analysis.is_some() && !(job.stage == Stage::Backlog || (job.stage == Stage::Analysis && !started)) {
+                return Err(RuleError::Conflict(err_tr!("Analiz başladı ya da geçildi; seçim değiştirilemez", "Analysis has started or is over; the choice cannot be changed")));
+            }
+            if planning.is_some() && !(matches!(job.stage, Stage::Backlog | Stage::Analysis) || (job.stage == Stage::Planning && !started)) {
+                return Err(RuleError::Conflict(err_tr!("Planlama başladı ya da geçildi; seçim değiştirilemez", "Planning has started or is over; the choice cannot be changed")));
+            }
+            if planning == Some(false) && !job.tasks.is_empty() {
+                return Err(RuleError::Conflict(err_tr!("İşin zaten bir planı var; planlama kapatılamaz", "The job already has a plan; planning cannot be turned off")));
+            }
+            job.run_analysis = analysis.unwrap_or(job.run_analysis);
+            job.run_planning = planning.unwrap_or(job.run_planning);
+            // The job already waits in a stage that is now off
+            if job.stage == Stage::Analysis && !job.run_analysis {
+                begin(job, pipeline)?;
+            } else if job.stage == Stage::Planning && !job.run_planning {
+                skip_planning(job, pipeline);
+            }
+        }
         Action::Start => {
             if job.state != S::Waiting || job.stage == Stage::Done {
                 return Err(RuleError::Conflict(err_tr!("İş başlatılamaz: bekleyen bir iş değil", "Cannot start: the job is not waiting")));
@@ -172,6 +285,7 @@ pub fn apply(job: &mut Job, action: Action, pipeline: &PipelineSettings) -> Resu
                 return Err(RuleError::Conflict(err_tr!("Aşama yalnızca çalışırken tamamlanabilir", "A stage can only be completed while running")));
             }
             match job.stage {
+                Stage::Backlog => unreachable!("refused above"),
                 Stage::Analysis => {
                     if job.spec.as_deref().map(str::trim).unwrap_or("").is_empty() {
                         return Err(RuleError::Invalid(err_tr!("Analiz çıktısı (spec) boş", "The analysis output (spec) is empty")));
@@ -210,9 +324,8 @@ pub fn apply(job: &mut Job, action: Action, pipeline: &PipelineSettings) -> Resu
                     return Ok(());
                 }
             }
-            let next = pipeline.next_stage(job.stage).expect("every stage except Done has a next stage");
-            match pipeline.transition_for(job.stage) {
-                Transition::Auto => advance(job, next, pipeline),
+            match pipeline.transition_of(job) {
+                Transition::Auto => leave_stage(job, pipeline),
                 Transition::Manual => {
                     job.state = S::Approval;
                     job.push_event(tr!("{} tamamlandı, onay bekliyor", "{} finished, awaiting approval", stage_name(job.stage)), EventTone::Info);
@@ -230,9 +343,8 @@ pub fn apply(job: &mut Job, action: Action, pipeline: &PipelineSettings) -> Resu
                     "Cannot approve before the test passes; move the job to Done to accept it anyway"
                 )));
             }
-            let next = pipeline.next_stage(job.stage).expect("a job in Approval cannot be in Done");
             job.split_proposal = None;
-            advance(job, next, pipeline);
+            leave_stage(job, pipeline);
         }
         Action::Ask(mut qs) => {
             if job.state != S::Running {
@@ -329,6 +441,48 @@ pub fn apply(job: &mut Job, action: Action, pipeline: &PipelineSettings) -> Resu
             if job.stage == to {
                 return Err(RuleError::Conflict(err_tr!("İş zaten bu aşamada", "The job is already in this stage")));
             }
+            if job.stage == Stage::Backlog {
+                if to == Stage::Done {
+                    job.by_hand = true;
+                    job.note.clear();
+                    job.push_event(tr!("Elle yapıldı olarak kapatıldı", "Closed as done by hand"), EventTone::Info);
+                    advance(job, to, pipeline);
+                    return Ok(());
+                }
+                if to == job.first_stage() {
+                    return begin(job, pipeline);
+                }
+                return Err(RuleError::Conflict(err_tr!(
+                    "Backlog'daki iş yalnızca ilk aşamasında başlatılabilir ya da elle bitirilebilir",
+                    "A job in the Backlog can only start in its first stage or be closed as done by hand"
+                )));
+            }
+            if to == Stage::Backlog {
+                if matches!(job.state, S::Running | S::Question) || !job.untouched() {
+                    return Err(RuleError::Conflict(err_tr!("Çalışmaya başlamış iş Backlog'a alınamaz", "A job that work has started on cannot go back to the Backlog")));
+                }
+                // Without a session these can only come from skipped stages; Start writes them again
+                job.spec = None;
+                job.tasks.clear();
+                job.audited_tasks = 0;
+                job.split_proposal = None;
+                job.by_hand = false;
+                job.done_at = None;
+                job.changed_files = None;
+                job.resume_session = false;
+                job.auto_resumed = false;
+                job.note.clear();
+                advance(job, to, pipeline);
+                return Ok(());
+            }
+            if job.by_hand {
+                return Err(RuleError::Conflict(err_tr!("Elle bitirilen iş yalnızca Backlog'a alınabilir", "A job done by hand can only go back to the Backlog")));
+            }
+            // Planning is off but the analysis left a spec: same as approving it
+            if to == Stage::Development && job.stage == Stage::Analysis && !job.run_planning && job.tasks.is_empty() && job.spec.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+                skip_planning(job, pipeline);
+                return Ok(());
+            }
             match to {
                 Stage::Development if job.tasks.is_empty() => {
                     return Err(RuleError::Invalid(err_tr!("Geliştirmeye geçmek için en az bir parça gerekli", "At least one task is required to move to development")));
@@ -351,6 +505,19 @@ pub fn apply(job: &mut Job, action: Action, pipeline: &PipelineSettings) -> Resu
                 _ => {}
             }
             job.split_proposal = None;
+            // The user sends the job to this stage, whatever was chosen before. The single task of a skipped
+            // Planning goes away if it has not started: the stage produces a new plan.
+            if matches!(to, Stage::Analysis | Stage::Planning) {
+                if !job.run_planning && job.tasks.iter().all(|t| t.state == TaskState::Todo && !t.fix) {
+                    job.tasks.clear();
+                    job.audited_tasks = 0;
+                }
+                if to == Stage::Analysis {
+                    job.run_analysis = true;
+                } else {
+                    job.run_planning = true;
+                }
+            }
             // Manual move: wait state and fire counter start from zero
             job.wait = None;
             job.wait_fires = 0;
@@ -412,7 +579,7 @@ pub fn apply(job: &mut Job, action: Action, pipeline: &PipelineSettings) -> Resu
             gate::rework(job);
         }
         Action::ReviewNotes { count, plan } => {
-            if matches!(job.state, S::Running | S::Question) || matches!(job.stage, Stage::Analysis | Stage::Planning) {
+            if matches!(job.state, S::Running | S::Question) || matches!(job.stage, Stage::Backlog | Stage::Analysis | Stage::Planning) || job.by_hand {
                 return Err(RuleError::Conflict(err_tr!("İş bu durumdayken diff notu gönderilemez", "Diff notes cannot be sent while the job is in this state")));
             }
             let task = Task {
@@ -1812,4 +1979,222 @@ mod tests {
         }
     }
 
+    // ---- Backlog and the analysis/planning choices ----
+
+    fn card(run_analysis: bool, run_planning: bool) -> Job {
+        let mut j = job();
+        j.stage = Stage::Backlog;
+        j.title = "CSV export".into();
+        j.requirement = Requirement { text: "Export orders as CSV.".into(), criteria: vec!["UTF-8".into(), " ".into()], repos: vec!["api".into()] };
+        j.run_analysis = run_analysis;
+        j.run_planning = run_planning;
+        j
+    }
+
+    const REQUEST_SPEC: &str = "Export orders as CSV.\n\n## Acceptance criteria\n\n- UTF-8\n\nRepositories: api";
+
+    #[test]
+    fn leaving_the_backlog_follows_the_choices() {
+        for p in [PipelineSettings::default(), auto()] {
+            let mut j = card(true, true);
+            apply(&mut j, Action::LeaveBacklog, &p).unwrap();
+            assert_eq!((j.stage, j.state, j.spec.as_deref(), j.tasks.len()), (Stage::Analysis, JobState::Waiting, None, 0));
+
+            let mut j = card(true, false);
+            apply(&mut j, Action::LeaveBacklog, &p).unwrap();
+            assert_eq!((j.stage, j.state, j.spec.as_deref(), j.tasks.len()), (Stage::Analysis, JobState::Waiting, None, 0));
+
+            let mut j = card(false, true);
+            apply(&mut j, Action::LeaveBacklog, &p).unwrap();
+            assert_eq!((j.stage, j.state, j.spec.as_deref(), j.tasks.len()), (Stage::Planning, JobState::Waiting, Some(REQUEST_SPEC), 0));
+
+            let mut j = card(false, false);
+            apply(&mut j, Action::LeaveBacklog, &p).unwrap();
+            assert_eq!((j.stage, j.state, j.spec.as_deref(), j.tasks.len()), (Stage::Development, JobState::Waiting, Some(REQUEST_SPEC), 1));
+            let t = &j.tasks[0];
+            assert_eq!((t.key.as_str(), t.title.as_str(), t.plan.as_str(), t.state), ("SF-1-1", "CSV export", REQUEST_SPEC, TaskState::Todo));
+        }
+    }
+
+    #[test]
+    fn analysis_that_ran_can_skip_planning() {
+        let done = || {
+            let mut j = card(true, false);
+            j.stage = Stage::Analysis;
+            j.state = JobState::Running;
+            j.spec = Some("refined spec".into());
+            j
+        };
+        let manual = |a, b| PipelineSettings { analysis_to_planning: a, planning_to_development: b, ..Default::default() };
+        let mut j = done();
+        apply(&mut j, Action::StageDone, &auto()).unwrap();
+        assert_eq!((j.stage, j.state, j.tasks.len(), j.tasks[0].plan.as_str()), (Stage::Development, JobState::Waiting, 1, "refined spec"));
+        // either of the two joined transitions asks for approval
+        for p in [manual(Transition::Manual, Transition::Auto), manual(Transition::Auto, Transition::Manual), manual(Transition::Manual, Transition::Manual)] {
+            let mut j = done();
+            apply(&mut j, Action::StageDone, &p).unwrap();
+            assert_eq!((j.stage, j.state, j.tasks.len()), (Stage::Analysis, JobState::Approval, 0));
+            apply(&mut j, Action::Approve, &p).unwrap();
+            assert_eq!((j.stage, j.state, j.tasks.len(), j.tasks[0].plan.as_str()), (Stage::Development, JobState::Waiting, 1, "refined spec"));
+        }
+        // with planning on, only its own transition counts
+        let mut j = done();
+        j.run_planning = true;
+        apply(&mut j, Action::StageDone, &manual(Transition::Auto, Transition::Manual)).unwrap();
+        assert_eq!((j.stage, j.state), (Stage::Planning, JobState::Waiting));
+        // moving by hand is the same as approving
+        let mut j = done();
+        j.state = JobState::Blocked;
+        apply(&mut j, Action::Move(Stage::Development), &Default::default()).unwrap();
+        assert_eq!((j.stage, j.tasks.len()), (Stage::Development, 1));
+    }
+
+    #[test]
+    fn start_needs_a_request_and_leaves_the_card_alone_without_one() {
+        for (a, b) in [(true, true), (false, false)] {
+            let mut j = card(a, b);
+            j.requirement.text = "  ".into();
+            assert!(matches!(apply(&mut j, Action::LeaveBacklog, &auto()), Err(RuleError::Invalid(_))));
+            let first = j.first_stage();
+            assert!(matches!(apply(&mut j, Action::Move(first), &auto()), Err(RuleError::Invalid(_))));
+            assert_eq!((j.stage, j.spec.is_none(), j.tasks.len()), (Stage::Backlog, true, 0));
+        }
+        let mut j = running(Stage::Analysis);
+        assert!(matches!(apply(&mut j, Action::LeaveBacklog, &auto()), Err(RuleError::Conflict(_))));
+    }
+
+    #[test]
+    fn nothing_else_happens_in_the_backlog() {
+        let p = auto_chain();
+        let actions = [
+            Action::Start,
+            Action::Resume,
+            Action::StageDone,
+            Action::Approve,
+            Action::Ask(vec![q("a")]),
+            Action::Answer(vec![]),
+            Action::SetPhase(Phase::Dev),
+            Action::Block("x".into()),
+            Action::Fail("x".into()),
+            Action::Unblock,
+            Action::Rework,
+            Action::ReviewNotes { count: 1, plan: "x".into() },
+            Action::GateReport(pass_input()),
+            node_result("a", true),
+            Action::Move(Stage::Planning),
+            Action::Move(Stage::Development),
+            Action::Move(Stage::Test),
+            Action::Move(Stage::Chain),
+            Action::Move(Stage::Backlog),
+        ];
+        for a in actions {
+            let mut j = card(true, true);
+            assert!(matches!(apply(&mut j, a.clone(), &p), Err(RuleError::Conflict(_))), "{a:?}");
+            assert_eq!((j.stage, j.state), (Stage::Backlog, JobState::Waiting), "{a:?}");
+        }
+        let mut j = card(false, true);
+        apply(&mut j, Action::Move(Stage::Planning), &p).unwrap();
+        assert_eq!(j.stage, Stage::Planning, "a move to the first stage is a start");
+    }
+
+    #[test]
+    fn done_by_hand_only_goes_back_to_the_backlog() {
+        let p = auto();
+        let mut j = card(true, true);
+        j.requirement.text.clear();
+        apply(&mut j, Action::Move(Stage::Done), &p).unwrap();
+        assert_eq!((j.stage, j.state, j.by_hand, j.done_at.is_some()), (Stage::Done, JobState::Done, true, true));
+        for to in [Stage::Analysis, Stage::Planning, Stage::Development, Stage::Test] {
+            assert!(apply(&mut j, Action::Move(to), &p).is_err(), "{to:?}");
+        }
+        assert!(apply(&mut j, Action::ReviewNotes { count: 1, plan: "x".into() }, &p).is_err());
+        assert!(j.tasks.is_empty());
+        apply(&mut j, Action::Move(Stage::Backlog), &p).unwrap();
+        assert_eq!((j.stage, j.state, j.by_hand, j.done_at), (Stage::Backlog, JobState::Waiting, false, None));
+    }
+
+    #[test]
+    fn back_to_the_backlog_only_before_any_work() {
+        let p = auto();
+        let mut j = card(false, false);
+        apply(&mut j, Action::LeaveBacklog, &p).unwrap();
+        j.note = "Waiting for a free slot".into();
+        apply(&mut j, Action::Move(Stage::Backlog), &p).unwrap();
+        assert_eq!((j.stage, j.state, j.note.as_str(), j.spec.is_none(), j.tasks.len()), (Stage::Backlog, JobState::Waiting, "", true, 0));
+        // edited and started again: the spec and the task are new, not doubled
+        j.requirement = Requirement { text: "Other".into(), ..Default::default() };
+        apply(&mut j, Action::LeaveBacklog, &p).unwrap();
+        assert_eq!((j.spec.as_deref(), j.tasks.len(), j.tasks[0].plan.as_str()), (Some("Other"), 1, "Other"));
+
+        fn session() -> AgentSession {
+            AgentSession { id: "s".into(), stage: Stage::Analysis, session_id: None, status: crate::model::RunStatus::Done, model: None, effort: None, started_at: chrono::Utc::now(), finished_at: None, cost_usd: None, usage: None, error: None, context_tokens: None, task_key: None, round: None, node: None, turns: None, searches: None, wiki_pages: vec![] }
+        }
+        type Case = (&'static str, fn(&mut Job));
+        let cases: [Case; 6] = [
+            ("running", |j| j.state = JobState::Running),
+            ("question", |j| j.state = JobState::Question),
+            ("slot", |j| j.slot = Some("a".into())),
+            ("branch", |j| j.branch = Some("sf/sf-1".into())),
+            ("split", |j| j.split_from = Some("SF-9".into())),
+            ("session", |j| j.sessions.push(session())),
+        ];
+        for (name, change) in cases {
+            let mut j = card(true, true);
+            apply(&mut j, Action::LeaveBacklog, &p).unwrap();
+            change(&mut j);
+            assert!(matches!(apply(&mut j, Action::Move(Stage::Backlog), &p), Err(RuleError::Conflict(_))), "{name}");
+        }
+    }
+
+    fn choose(analysis: Option<bool>, planning: Option<bool>) -> Action {
+        Action::Choose { analysis, planning, busy: false }
+    }
+
+    #[test]
+    fn choices_change_until_the_stage_starts() {
+        let p = PipelineSettings::default();
+        let mut j = card(true, true);
+        apply(&mut j, choose(Some(false), Some(false)), &p).unwrap();
+        assert_eq!((j.stage, j.run_analysis, j.run_planning), (Stage::Backlog, false, false));
+
+        // queued for analysis: turning it off moves the job on
+        let mut j = card(true, true);
+        apply(&mut j, Action::LeaveBacklog, &p).unwrap();
+        let mut busy = j.clone();
+        assert!(apply(&mut busy, Action::Choose { analysis: Some(false), planning: None, busy: true }, &p).is_err());
+        apply(&mut j, choose(Some(false), None), &p).unwrap();
+        assert_eq!((j.stage, j.spec.as_deref()), (Stage::Planning, Some(REQUEST_SPEC)));
+        assert!(apply(&mut j, choose(Some(true), None), &p).is_err(), "analysis is over");
+        apply(&mut j, choose(None, Some(false)), &p).unwrap();
+        assert_eq!((j.stage, j.tasks.len()), (Stage::Development, 1));
+        assert!(apply(&mut j, choose(None, Some(true)), &p).is_err(), "planning is over");
+        // unchanged values are not an error
+        apply(&mut j, choose(Some(false), Some(false)), &p).unwrap();
+
+        // during analysis only planning can still change
+        let mut j = card(true, true);
+        j.stage = Stage::Analysis;
+        j.state = JobState::Running;
+        assert!(apply(&mut j, choose(Some(false), None), &p).is_err());
+        apply(&mut j, choose(None, Some(false)), &p).unwrap();
+        assert_eq!((j.stage, j.state, j.run_planning), (Stage::Analysis, JobState::Running, false));
+        // and not while planning runs
+        let mut j = running(Stage::Planning);
+        assert!(apply(&mut j, choose(None, Some(false)), &p).is_err());
+        // a plan that exists is not thrown away
+        let mut j = job();
+        j.tasks.push(task(TaskState::Todo));
+        assert!(apply(&mut j, choose(None, Some(false)), &p).is_err());
+    }
+
+    #[test]
+    fn moving_into_a_skipped_stage_runs_it() {
+        let p = PipelineSettings::default();
+        let mut j = card(false, false);
+        apply(&mut j, Action::LeaveBacklog, &p).unwrap();
+        apply(&mut j, Action::Move(Stage::Planning), &p).unwrap();
+        assert_eq!((j.stage, j.run_planning, j.tasks.len()), (Stage::Planning, true, 0), "the planner starts without the single task");
+        apply(&mut j, Action::Move(Stage::Analysis), &p).unwrap();
+        assert!(j.run_analysis);
+    }
 }

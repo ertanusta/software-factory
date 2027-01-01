@@ -18,10 +18,15 @@ pub const MAX_REPORT_BYTES: usize = 64 * 1024;
 pub const MAX_FAILURES: usize = 30;
 /// Maximum characters in a single failure item
 pub const MAX_FAILURE_CHARS: usize = 1000;
+/// Maximum number of labels on a job and characters in one label
+pub const MAX_LABELS: usize = 10;
+pub const MAX_LABEL_CHARS: usize = 30;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Stage {
+    /// Waits for the user: no agent, no slot, no cost
+    Backlog,
     Analysis,
     Planning,
     Development,
@@ -34,6 +39,7 @@ pub enum Stage {
 impl Stage {
     pub fn next(self) -> Option<Stage> {
         match self {
+            Stage::Backlog => Some(Stage::Analysis),
             Stage::Analysis => Some(Stage::Planning),
             Stage::Planning => Some(Stage::Development),
             Stage::Development => Some(Stage::Test),
@@ -256,6 +262,10 @@ pub struct Handoff {
     pub created_at: DateTime<Utc>,
 }
 
+fn yes() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Job {
@@ -283,6 +293,20 @@ pub struct Job {
     pub note: String,
     #[serde(default)]
     pub requirement: Requirement,
+    #[serde(default)]
+    pub labels: Vec<String>,
+    /// The user's own notes: shown only in the UI, never given to an agent (`agent_api::agent_view`)
+    #[serde(default)]
+    pub user_notes: String,
+    /// Off: the request itself is the spec, no analysis agent
+    #[serde(default = "yes")]
+    pub run_analysis: bool,
+    /// Off: the spec is the plan of a single task, no planning agent
+    #[serde(default = "yes")]
+    pub run_planning: bool,
+    /// Closed from the Backlog without an agent: not distilled into memory
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_hand: bool,
     #[serde(default)]
     pub spec: Option<String>,
     #[serde(default)]
@@ -556,6 +580,11 @@ impl Job {
             phase: None,
             note: String::new(),
             requirement: Requirement::default(),
+            labels: vec![],
+            user_notes: String::new(),
+            run_analysis: true,
+            run_planning: true,
+            by_hand: false,
             spec: None,
             questions: vec![],
             tasks: vec![],
@@ -595,6 +624,27 @@ impl Job {
         }
     }
 
+    /// Stage the job starts in, following its analysis/planning choices
+    pub fn first_stage(&self) -> Stage {
+        match (self.run_analysis, self.run_planning) {
+            (true, _) => Stage::Analysis,
+            (false, true) => Stage::Planning,
+            (false, false) => Stage::Development,
+        }
+    }
+
+    /// No agent, check or slot was ever used for this job and it carries no work of another job
+    pub fn untouched(&self) -> bool {
+        self.sessions.is_empty()
+            && self.checks.is_empty()
+            && self.questions.is_empty()
+            && self.prs.is_empty()
+            && self.slot.is_none()
+            && self.branch.is_none()
+            && self.split_from.is_none()
+            && self.split_into.is_empty()
+    }
+
     /// Adds an event (at most `MAX_EVENTS`, old ones are dropped) and updates `updated_at`.
     pub fn push_event(&mut self, text: impl Into<String>, tone: EventTone) {
         let now = Utc::now();
@@ -619,6 +669,9 @@ pub enum Transition {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", from = "PipelineSettingsWire")]
 pub struct PipelineSettings {
+    /// Defaults of the same choices on a new job
+    pub run_analysis: bool,
+    pub run_planning: bool,
     pub analysis_to_planning: Transition,
     pub planning_to_development: Transition,
     /// Development → Test (when the Test stage is on)
@@ -702,6 +755,8 @@ impl Default for MemorySettings {
 impl Default for PipelineSettings {
     fn default() -> Self {
         Self {
+            run_analysis: true,
+            run_planning: true,
             analysis_to_planning: Transition::Manual,
             planning_to_development: Transition::Manual,
             development_to_test: Transition::Auto,
@@ -728,6 +783,8 @@ impl Default for PipelineSettings {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PipelineSettingsWire {
+    run_analysis: Option<bool>,
+    run_planning: Option<bool>,
     analysis_to_planning: Option<Transition>,
     planning_to_development: Option<Transition>,
     development_to_done: Option<Transition>,
@@ -752,6 +809,8 @@ impl From<PipelineSettingsWire> for PipelineSettings {
     fn from(w: PipelineSettingsWire) -> Self {
         let d = PipelineSettings::default();
         PipelineSettings {
+            run_analysis: w.run_analysis.unwrap_or(d.run_analysis),
+            run_planning: w.run_planning.unwrap_or(d.run_planning),
             analysis_to_planning: w.analysis_to_planning.unwrap_or(d.analysis_to_planning),
             planning_to_development: w.planning_to_development.unwrap_or(d.planning_to_development),
             development_to_test: w.development_to_test.unwrap_or(d.development_to_test),
@@ -851,9 +910,25 @@ impl PipelineSettings {
         }
     }
 
+    /// `next_stage` of this job: Analysis → Development if its planning is off
+    pub fn next_stage_of(&self, job: &Job) -> Option<Stage> {
+        if job.stage == Stage::Analysis && !job.run_planning { Some(Stage::Development) } else { self.next_stage(job.stage) }
+    }
+
+    /// `transition_for` of this job. Skipping Planning joins two transitions; the stricter one (Manual) wins,
+    /// so an approval before development does not silently disappear.
+    pub fn transition_of(&self, job: &Job) -> Transition {
+        if job.stage == Stage::Analysis && !job.run_planning && self.planning_to_development == Transition::Manual {
+            return Transition::Manual;
+        }
+        self.transition_for(job.stage)
+    }
+
     /// Setting of the given transition (stage → next)
     pub fn transition_for(&self, stage: Stage) -> Transition {
         match stage {
+            // Only the user starts a job from the Backlog
+            Stage::Backlog => Transition::Manual,
             Stage::Analysis => self.analysis_to_planning,
             Stage::Planning => self.planning_to_development,
             Stage::Development if self.test_stage_enabled => self.development_to_test,
@@ -1114,6 +1189,24 @@ mod tests {
         assert!(back.taint.is_none() && back.guardrail.is_none() && back.screen_cache.is_none());
         assert_eq!(back.feedback_rounds, 0);
         assert!(back.quarantine.is_empty() && !back.tasks[0].tainted && back.checks[0].feedback.is_empty());
+    }
+
+    #[test]
+    fn old_jobs_and_settings_run_both_stages() {
+        let mut v = serde_json::to_value(Job::new("p", "SF-1".into())).unwrap();
+        assert!(v.get("byHand").is_none());
+        for k in ["labels", "userNotes", "runAnalysis", "runPlanning"] {
+            assert!(v.as_object_mut().unwrap().remove(k).is_some(), "{k}");
+        }
+        let j: Job = serde_json::from_value(v).unwrap();
+        assert!(j.run_analysis && j.run_planning && !j.by_hand && j.labels.is_empty() && j.user_notes.is_empty());
+        assert_eq!(j.first_stage(), Stage::Analysis);
+        let p = serde_json::from_str::<PipelineSettings>("{}").unwrap();
+        assert!(p.run_analysis && p.run_planning);
+        let p = serde_json::from_str::<PipelineSettings>(r#"{"runAnalysis":false,"runPlanning":false}"#).unwrap();
+        assert!(!p.run_analysis && !p.run_planning);
+        assert_eq!(serde_json::to_value(&p).unwrap()["runAnalysis"], false);
+        assert_eq!(serde_json::from_str::<Stage>("\"backlog\"").unwrap(), Stage::Backlog);
     }
 
     #[test]

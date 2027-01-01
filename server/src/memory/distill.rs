@@ -330,6 +330,10 @@ pub async fn run(state: &AppState, project_id: &str, job_id: &str) -> Outcome {
         return Outcome::Skipped(store::ErrorKind::MemoryOff, "memory is off for this project".into());
     }
     let Some(job) = state.jobs.get(project_id, job_id).await else { return Outcome::Skipped(store::ErrorKind::JobGone, "job not found".into()) };
+    // Queued earlier, then sent to the Backlog and maybe closed by hand
+    if job.stage == Stage::Backlog || job.by_hand {
+        return Outcome::Skipped(store::ErrorKind::NotDone, "no agent worked on the job".into());
+    }
 
     let changed: Option<Vec<RepoChanges>> = match &job.changed_files {
         Some(c) if c.source == ChangedSource::Git && !c.repos.is_empty() => Some(c.repos.clone()),

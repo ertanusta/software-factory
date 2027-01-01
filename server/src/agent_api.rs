@@ -385,8 +385,14 @@ async fn status(State(s): State<AppState>, ctx: AgentCtx) -> ApiResult<Json<Agen
     }))
 }
 
+/// The job as agents see it: without the user's own notes
+fn agent_view(mut job: Job) -> Json<Job> {
+    job.user_notes.clear();
+    Json(job)
+}
+
 async fn job(State(s): State<AppState>, ctx: AgentCtx) -> ApiResult<Json<Job>> {
-    load_job(&s, &ctx).await.map(Json)
+    load_job(&s, &ctx).await.map(agent_view)
 }
 
 #[derive(Deserialize)]
@@ -395,7 +401,7 @@ struct AskInput {
 }
 
 async fn ask(State(s): State<AppState>, ctx: AgentCtx, Json(input): Json<AskInput>) -> ApiResult<Json<Job>> {
-    apply_action(&s, &ctx.scope.project_id, &ctx.scope.job_id, Action::Ask(input.questions)).await.map(Json)
+    apply_action(&s, &ctx.scope.project_id, &ctx.scope.job_id, Action::Ask(input.questions)).await.map(agent_view)
 }
 
 #[derive(Deserialize)]
@@ -444,7 +450,7 @@ async fn set_spec(State(s): State<AppState>, ctx: AgentCtx, Json(input): Json<Sp
         Ok(())
     })
     .await?;
-    Ok(Json(job))
+    Ok(agent_view(job))
 }
 
 #[derive(Deserialize)]
@@ -681,7 +687,7 @@ async fn set_phase(State(s): State<AppState>, ctx: AgentCtx, Json(input): Json<P
         Ok(())
     })
     .await?;
-    Ok(Json(job))
+    Ok(agent_view(job))
 }
 
 #[derive(Deserialize)]
@@ -738,7 +744,7 @@ async fn block(State(s): State<AppState>, ctx: AgentCtx, Json(input): Json<Block
         rules::apply(j, Action::Block(input.reason), &pipeline).map_err(ApiError::from)
     })
     .await?;
-    Ok(Json(job))
+    Ok(agent_view(job))
 }
 
 async fn stage_done(State(s): State<AppState>, ctx: AgentCtx) -> ApiResult<Json<Job>> {
@@ -765,7 +771,7 @@ async fn test_report(State(s): State<AppState>, ctx: AgentCtx, Json(input): Json
     }
     let job = apply_action(&s, &ctx.scope.project_id, &ctx.scope.job_id, Action::GateReport(input)).await?;
     s.orch.kick(&ctx.scope.project_id);
-    Ok(Json(job))
+    Ok(agent_view(job))
 }
 
 #[derive(Deserialize)]
@@ -809,7 +815,7 @@ async fn node_result(State(s): State<AppState>, ctx: AgentCtx, Json(input): Json
     }
     let job = apply_action(&s, &ctx.scope.project_id, &ctx.scope.job_id, Action::NodeResult { node: node_id, input: gate }).await?;
     s.orch.kick(&ctx.scope.project_id);
-    Ok(Json(job))
+    Ok(agent_view(job))
 }
 
 /// `git status --porcelain` output of the slot worktree; an error if there is no worktree or the repo
@@ -1775,6 +1781,19 @@ b" }),
     }
 
     const Q: &str = "csv export totals rounding";
+
+    #[tokio::test]
+    async fn agents_do_not_see_the_users_notes() {
+        let (app, s, _d) = test_app().await;
+        let (_, t) = mem_token(&s, true).await;
+        let jid = s.jobs.list("p1").await[0].id.clone();
+        s.jobs.update("p1", &jid, |j| j.user_notes = "private remark".into()).await.unwrap();
+        for uri in ["/api/agent/job", "/api/agent/status", "/api/agent/tasks"] {
+            let (st, v) = agent(&app, &t, "GET", uri, None).await;
+            assert!(st.is_success(), "{uri}");
+            assert!(!v.to_string().contains("private remark"), "{uri}");
+        }
+    }
 
     #[tokio::test]
     async fn agent_errors_are_english_regardless_of_ui_language() {

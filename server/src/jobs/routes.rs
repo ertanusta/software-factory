@@ -51,8 +51,19 @@ pub(crate) async fn pipeline_of(s: &AppState, project_id: &str) -> ApiResult<Pip
 
 /// Applies the rule, saves and publishes. Later plans (orchestrator, `sf` CLI) use this too.
 pub async fn apply_action(s: &AppState, project_id: &str, job_id: &str, action: Action) -> ApiResult<Job> {
+    apply_action_if(s, project_id, job_id, action, |_| true).await
+}
+
+/// `apply_action`, refused if `same` no longer holds for the job (checked in the same update).
+pub async fn apply_action_if(s: &AppState, project_id: &str, job_id: &str, action: Action, same: impl FnOnce(&Job) -> bool) -> ApiResult<Job> {
     let pipeline = pipeline_of(s, project_id).await?;
-    match s.jobs.try_update(project_id, job_id, |job| rules::apply(job, action, &pipeline)).await? {
+    let run = |job: &mut Job| {
+        if !same(job) {
+            return Err(rules::RuleError::Conflict(err_tr!("İş bu arada değişti", "The job has changed in the meantime")));
+        }
+        rules::apply(job, action, &pipeline)
+    };
+    match s.jobs.try_update(project_id, job_id, run).await? {
         None => Err(job_not_found()),
         Some(Err(e)) => Err(e.into()),
         Some(Ok((job, ()))) => {
@@ -81,6 +92,31 @@ fn check_requirement(r: Requirement) -> ApiResult<Requirement> {
     Ok(r)
 }
 
+/// Trims labels and drops empty and repeated ones.
+fn check_labels(labels: Vec<String>) -> ApiResult<Vec<String>> {
+    let mut out: Vec<String> = vec![];
+    for l in labels {
+        let l = l.split_whitespace().collect::<Vec<_>>().join(" ");
+        if l.chars().count() > MAX_LABEL_CHARS {
+            return Err(ApiError::invalid(tr!("Etiket en fazla {} karakter olabilir", "A label can be at most {} characters", MAX_LABEL_CHARS)));
+        }
+        if !l.is_empty() && !out.iter().any(|o| o.to_lowercase() == l.to_lowercase()) {
+            out.push(l);
+        }
+    }
+    if out.len() > MAX_LABELS {
+        return Err(ApiError::invalid(tr!("En fazla {} etiket girilebilir", "At most {} labels are allowed", MAX_LABELS)));
+    }
+    Ok(out)
+}
+
+fn check_notes(notes: String) -> ApiResult<String> {
+    if notes.chars().count() > MAX_REQUIREMENT {
+        return Err(ApiError::invalid(tr!("Notlar en fazla {} karakter olabilir", "The notes can be at most {} characters", MAX_REQUIREMENT)));
+    }
+    Ok(notes)
+}
+
 async fn list(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult<Json<Vec<Job>>> {
     pipeline_of(&s, &id).await?;
     Ok(Json(s.jobs.list(&id).await))
@@ -94,12 +130,31 @@ struct CreateJobInput {
     priority: Option<Priority>,
     #[serde(default)]
     requirement: Requirement,
+    #[serde(default)]
+    labels: Vec<String>,
+    #[serde(default)]
+    user_notes: String,
+    /// Missing: the project's default
+    run_analysis: Option<bool>,
+    run_planning: Option<bool>,
+    /// Put the job in the Backlog instead of starting it
+    #[serde(default)]
+    backlog: bool,
 }
 
 async fn create(State(s): State<AppState>, UrlPath(id): UrlPath<String>, Json(input): Json<CreateJobInput>) -> ApiResult<Json<Job>> {
     let pipeline = pipeline_of(&s, &id).await?;
     let title = check_title(&input.title)?;
     let requirement = check_requirement(input.requirement)?;
+    let labels = check_labels(input.labels)?;
+    let notes = check_notes(input.user_notes)?;
+    let run_analysis = input.run_analysis.unwrap_or(pipeline.run_analysis);
+    let run_planning = input.run_planning.unwrap_or(pipeline.run_planning);
+    // With an analysis the request may be thin, the agent asks; without one it is the spec
+    let skip_analysis = !input.backlog && !run_analysis;
+    if skip_analysis {
+        rules::check_request(&requirement)?;
+    }
     let job = s
         .jobs
         .create(&id, &pipeline.key_prefix, |j| {
@@ -107,7 +162,16 @@ async fn create(State(s): State<AppState>, UrlPath(id): UrlPath<String>, Json(in
             j.kind = input.kind.unwrap_or_default();
             j.priority = input.priority.unwrap_or_default();
             j.requirement = requirement;
+            j.labels = labels;
+            j.user_notes = notes;
+            j.run_analysis = run_analysis;
+            j.run_planning = run_planning;
             j.push_event(tr!("İş oluşturuldu", "Job created"), EventTone::Info);
+            if input.backlog {
+                j.stage = Stage::Backlog;
+            } else if skip_analysis {
+                rules::begin(j, &pipeline).expect("the request was checked above");
+            }
         })
         .await?;
     s.orch.kick(&id);
@@ -126,6 +190,10 @@ struct UpdateJobInput {
     kind: Option<JobKind>,
     priority: Option<Priority>,
     requirement: Option<Requirement>,
+    labels: Option<Vec<String>>,
+    user_notes: Option<String>,
+    run_analysis: Option<bool>,
+    run_planning: Option<bool>,
 }
 
 async fn update(
@@ -133,16 +201,18 @@ async fn update(
     UrlPath((id, job_id)): UrlPath<(String, String)>,
     Json(input): Json<UpdateJobInput>,
 ) -> ApiResult<Json<Job>> {
-    pipeline_of(&s, &id).await?;
+    let pipeline = pipeline_of(&s, &id).await?;
     let title = input.title.as_deref().map(check_title).transpose()?;
     let requirement = input.requirement.map(check_requirement).transpose()?;
+    let labels = input.labels.map(check_labels).transpose()?;
+    let notes = input.user_notes.map(check_notes).transpose()?;
     let res = s
         .jobs
         .try_update(&id, &job_id, |j| {
-            if requirement.is_some() && j.stage != Stage::Analysis {
+            if requirement.is_some() && !matches!(j.stage, Stage::Backlog | Stage::Analysis) {
                 return Err(ApiError::conflict(tr!(
-                    "İster yalnızca analiz aşamasında değiştirilebilir",
-                    "The requirement can only be changed during analysis"
+                    "İster yalnızca Backlog'da ya da analiz aşamasında değiştirilebilir",
+                    "The requirement can only be changed in the Backlog or during analysis"
                 )));
             }
             if let Some(t) = title {
@@ -156,6 +226,17 @@ async fn update(
             }
             if let Some(r) = requirement {
                 j.requirement = r;
+            }
+            if let Some(l) = labels {
+                j.labels = l;
+            }
+            if let Some(n) = notes {
+                j.user_notes = n;
+            }
+            // Last: it may move the job on, with the title and request saved above
+            if input.run_analysis.is_some() || input.run_planning.is_some() {
+                let busy = s.orch.busy(&j.id);
+                rules::apply(j, Action::Choose { analysis: input.run_analysis, planning: input.run_planning, busy }, &pipeline)?;
             }
             Ok(())
         })
@@ -335,6 +416,7 @@ async fn split(
                 j.title = title;
                 j.kind = source.kind;
                 j.priority = source.priority;
+                j.labels = source.labels.clone();
                 j.requirement = source.requirement.clone();
                 j.spec = source.spec.clone();
                 j.stage = Stage::Development;
@@ -499,11 +581,12 @@ async fn rework(State(s): State<AppState>, UrlPath((id, job_id)): UrlPath<(Strin
     Ok(Json(job))
 }
 
-/// Queues a waiting job right away; a stopped/failed job is first set back to waiting.
+/// Queues a waiting job right away; a Backlog card moves to its first stage; a stopped/failed job is first set back to waiting.
 async fn start(State(s): State<AppState>, UrlPath((id, job_id)): UrlPath<(String, String)>) -> ApiResult<Json<Job>> {
     pipeline_of(&s, &id).await?;
     let job = s.jobs.get(&id, &job_id).await.ok_or_else(job_not_found)?;
     let job = match job.state {
+        _ if job.stage == Stage::Backlog => apply_action(&s, &id, &job_id, Action::LeaveBacklog).await?,
         JobState::Blocked | JobState::Failed => apply_action(&s, &id, &job_id, Action::Unblock).await?,
         JobState::Waiting => job,
         _ => return Err(ApiError::conflict(tr!("İş bekleyen veya durmuş değil", "The job is neither waiting nor blocked"))),
@@ -539,6 +622,9 @@ async fn transcript(
 async fn issue_token(State(s): State<AppState>, UrlPath((id, job_id)): UrlPath<(String, String)>) -> ApiResult<Json<serde_json::Value>> {
     pipeline_of(&s, &id).await?;
     let job = s.jobs.get(&id, &job_id).await.ok_or_else(job_not_found)?;
+    if job.stage == Stage::Backlog {
+        return Err(ApiError::conflict(tr!("İş Backlog'da; önce başlatın", "The job is in the Backlog; start it first")));
+    }
     let token = s
         .tokens
         .issue(crate::agent_api::TokenScope::for_job(&id, &job, job.slot.clone()))
@@ -1034,5 +1120,83 @@ pub(crate) mod tests {
         let (st, j) = call(&app, "DELETE", &format!("/api/projects/p1/jobs/{jid}/external"), None).await;
         assert_eq!(st, 200);
         assert!(j["external"].is_null());
+    }
+
+    #[tokio::test]
+    async fn backlog_card_from_note_to_start() {
+        let (app, s, _d) = test_app().await;
+        let uri = "/api/projects/p1/jobs";
+        let (st, j) = call(&app, "POST", uri, Some(json!({ "title": "Idea", "backlog": true }))).await;
+        assert_eq!((st, j["stage"].as_str(), j["state"].as_str()), (StatusCode::OK, Some("backlog"), Some("waiting")));
+        assert_eq!((&j["runAnalysis"], &j["runPlanning"]), (&json!(true), &json!(true)));
+        let id = j["id"].as_str().unwrap().to_string();
+        let one = format!("{uri}/{id}");
+        // a clear error, and the card stays
+        let (st, v) = call(&app, "POST", &format!("{one}/start"), None).await;
+        assert_eq!((st, v["message"].as_str()), (StatusCode::UNPROCESSABLE_ENTITY, Some("Write the requirement before starting the job")));
+        for (path, body) in [("stop", None), ("token", None), ("unblock", None), ("approve", None)] {
+            let (st, _) = call(&app, "POST", &format!("{one}/{path}"), body).await;
+            assert_eq!(st, StatusCode::CONFLICT, "{path}");
+        }
+        let edit = json!({
+            "title": "CSV export", "kind": "bug", "priority": "high", "labels": [" ui ", "UI", "", "big  job"], "userNotes": "ask Ayse",
+            "requirement": { "text": "Export orders", "criteria": ["UTF-8"] }, "runAnalysis": false, "runPlanning": false
+        });
+        let (st, j) = call(&app, "PATCH", &one, Some(edit)).await;
+        assert_eq!((st, j["stage"].as_str()), (StatusCode::OK, Some("backlog")));
+        assert_eq!((&j["labels"], j["userNotes"].as_str(), j["kind"].as_str(), j["priority"].as_str()), (&json!(["ui", "big job"]), Some("ask Ayse"), Some("bug"), Some("high")));
+        let (st, j) = call(&app, "POST", &format!("{one}/start"), None).await;
+        assert_eq!((st, j["stage"].as_str(), j["tasks"].as_array().unwrap().len()), (StatusCode::OK, Some("development"), 1));
+        // nothing ran yet: it can go back, but not once it has a slot
+        let to_backlog = json!({ "stage": "backlog" });
+        let (st, j) = call(&app, "POST", &format!("{one}/move"), Some(to_backlog.clone())).await;
+        assert_eq!((st, j["stage"].as_str()), (StatusCode::OK, Some("backlog")));
+        call(&app, "POST", &format!("{one}/start"), None).await;
+        s.jobs.update("p1", &id, |j| j.slot = Some("a".into())).await.unwrap();
+        let (st, _) = call(&app, "POST", &format!("{one}/move"), Some(to_backlog)).await;
+        assert_eq!(st, StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn create_uses_the_project_defaults_and_starts_now() {
+        let (app, s, _d) = test_app().await;
+        let uri = "/api/projects/p1/jobs";
+        s.store.update("p1", |p| p.pipeline.run_analysis = false).await.unwrap();
+        let (_, j) = call(&app, "POST", uri, Some(new_job("a"))).await;
+        assert_eq!((j["stage"].as_str(), j["spec"].as_str()), (Some("planning"), Some("x")));
+        let mut b = new_job("b");
+        b["runAnalysis"] = json!(true);
+        let (_, j) = call(&app, "POST", uri, Some(b)).await;
+        assert_eq!((j["stage"].as_str(), &j["spec"]), (Some("analysis"), &Value::Null));
+        let mut b = new_job("c");
+        b["runPlanning"] = json!(false);
+        let (_, j) = call(&app, "POST", uri, Some(b)).await;
+        assert_eq!((j["stage"].as_str(), j["tasks"][0]["key"].as_str(), j["tasks"][0]["plan"].as_str()), (Some("development"), Some("SF-3-1"), Some("x")));
+        // without an analysis the request is the spec: it cannot be empty
+        let (st, _) = call(&app, "POST", uri, Some(json!({ "title": "d" }))).await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(s.jobs.list("p1").await.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn labels_and_notes_are_limited() {
+        let (app, _s, _d) = test_app().await;
+        let many: Vec<String> = (0..=MAX_LABELS).map(|i| format!("l{i}")).collect();
+        for extra in [json!({ "labels": many }), json!({ "labels": ["x".repeat(MAX_LABEL_CHARS + 1)] }), json!({ "userNotes": "x".repeat(MAX_REQUIREMENT + 1) })] {
+            let mut b = new_job("a");
+            b.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            let (st, _) = call(&app, "POST", "/api/projects/p1/jobs", Some(b)).await;
+            assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+        }
+    }
+
+    #[tokio::test]
+    async fn backlog_job_gets_no_slot() {
+        let (_app, s, d) = test_app().await;
+        let git = crate::slots::testutil::git_project(d.path());
+        s.store.update("p1", |p| *p = git.clone()).await.unwrap();
+        let job = s.jobs.create("p1", "SF", |j| j.stage = Stage::Backlog).await.unwrap();
+        assert!(crate::slots::routes::assign(&s, "p1", &job.id, None).await.is_err());
+        assert!(s.leases.for_job("p1", &job.id).await.is_none());
     }
 }

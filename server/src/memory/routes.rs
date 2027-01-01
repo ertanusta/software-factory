@@ -526,6 +526,9 @@ async fn redistill(State(s): State<AppState>, UrlPath((id, job_id)): UrlPath<(St
     if job.stage != Stage::Done {
         return Err(ApiError::conflict(tr!("Yalnız biten işler damıtılır", "Only finished jobs are distilled")));
     }
+    if job.by_hand {
+        return Err(ApiError::conflict(tr!("Elle bitirilen işten damıtılacak bir şey yok", "There is nothing to distill from a job done by hand")));
+    }
     let (key, done_at) = (job.key.clone(), job.done_at.unwrap_or(job.updated_at));
     let item = db(&s, &id, move |c| {
         let now = Utc::now();

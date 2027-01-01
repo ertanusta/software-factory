@@ -208,6 +208,7 @@ enum PhaseArg {
 
 #[derive(Clone, Copy, ValueEnum)]
 enum StageArg {
+    Backlog,
     Analysis,
     Planning,
     Development,
@@ -219,6 +220,7 @@ enum StageArg {
 impl StageArg {
     fn as_str(self) -> &'static str {
         match self {
+            StageArg::Backlog => "backlog",
             StageArg::Analysis => "analysis",
             StageArg::Planning => "planning",
             StageArg::Development => "development",

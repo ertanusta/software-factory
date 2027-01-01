@@ -114,6 +114,7 @@ pub async fn pr_fallback(secrets: &crate::integrations::secrets::Secrets, projec
 /// Is the job `Done` with no record taken yet for this `Done`
 pub fn needs_capture(job: &Job) -> bool {
     job.stage == Stage::Done
+        && !job.by_hand
         && match job.done_at {
             Some(done) => job.changed_files.as_ref().is_none_or(|c| c.at < done),
             None => false,

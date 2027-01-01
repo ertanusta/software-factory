@@ -36,7 +36,7 @@ pub async fn busy_reason(state: &AppState) -> Option<WaitReason> {
 /// Queues a job that is `Done` (if memory is on)
 pub async fn enqueue_done(state: &AppState, project: &Project, job: &Job) {
     let Some(done_at) = job.done_at else { return };
-    if !project.pipeline.memory.enabled || job.stage != Stage::Done {
+    if !project.pipeline.memory.enabled || job.stage != Stage::Done || job.by_hand {
         return;
     }
     let (id, key) = (job.id.clone(), job.key.clone());
@@ -49,7 +49,7 @@ pub async fn enqueue_done(state: &AppState, project: &Project, job: &Job) {
 /// added (returns the number added); `off` only clears the flag.
 pub async fn backfill(state: &AppState, project: &Project, on: bool) -> anyhow::Result<usize> {
     let jobs: Vec<(String, String, chrono::DateTime<Utc>)> = if on {
-        state.jobs.list(&project.id).await.into_iter().filter(|j| j.stage == Stage::Done).map(|j| (j.id, j.key, j.done_at.unwrap_or(j.updated_at))).collect()
+        state.jobs.list(&project.id).await.into_iter().filter(|j| j.stage == Stage::Done && !j.by_hand).map(|j| (j.id, j.key, j.done_at.unwrap_or(j.updated_at))).collect()
     } else {
         vec![]
     };

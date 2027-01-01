@@ -16,7 +16,7 @@ use crate::agent::runner::{self, AgentEvent, AgentHandle, AgentSpec, RateLimit};
 use crate::api::AppState;
 use crate::error::ApiError;
 use crate::jobs::model::{AgentSession, EventTone, Job, JobState, Priority, Stage, Task, TaskState, WaitStatus};
-use crate::jobs::routes::apply_action;
+use crate::jobs::routes::{apply_action, apply_action_if};
 use crate::jobs::rules::Action;
 use crate::model::Project;
 use crate::slots::env::{env_vars, slot_env};
@@ -106,6 +106,7 @@ pub struct Orchestrator(Arc<Inner>);
 
 fn agent_stage(s: Stage) -> Option<AgentStage> {
     match s {
+        Stage::Backlog => None,
         Stage::Analysis => Some(AgentStage::Analysis),
         Stage::Planning => Some(AgentStage::Planning),
         Stage::Development => Some(AgentStage::Development),
@@ -139,6 +140,20 @@ fn default_first_message(project: &Project, job: &Job, stage: AgentStage) -> Str
         return prompts::chain_first_message(job, node, prompt);
     }
     prompts::first_message(stage, job)
+}
+
+/// Why a queued job waits; not written if the job has left the queue meanwhile
+async fn set_wait_note(state: &AppState, project_id: &str, job_id: &str, note: String) {
+    let _ = state
+        .jobs
+        .try_update(project_id, job_id, |j| {
+            if j.state != JobState::Waiting || j.stage == Stage::Backlog {
+                return Err(());
+            }
+            j.note = note;
+            Ok(())
+        })
+        .await;
 }
 
 fn is_desk(s: AgentStage) -> bool {
@@ -267,7 +282,7 @@ impl Orchestrator {
             loop {
                 match jobs_rx.recv().await {
                     Ok(j) => {
-                        if j.state == JobState::Waiting
+                        if (j.state == JobState::Waiting && j.stage != Stage::Backlog)
                             || (j.stage == Stage::Done && (j.slot.is_some() || crate::memory::snapshot::needs_capture(&j)))
                         {
                             me.kick(&j.project_id);
@@ -583,7 +598,8 @@ impl Orchestrator {
     async fn evaluate(&self, project_id: &str) {
         let Some(state) = self.state() else { return };
         let Some(project) = state.store.get(project_id).await else { return };
-        let jobs = state.jobs.list(project_id).await;
+        // Backlog cards take no part in the queue
+        let jobs: Vec<Job> = state.jobs.list(project_id).await.into_iter().filter(|j| j.stage != Stage::Backlog).collect();
 
         // Finished job (wait until the agent exits): changed files are recorded first (before teardown deletes
         // the branch), then the slot is released
@@ -616,7 +632,7 @@ impl Orchestrator {
             let when = local_time(until);
             let note = tr!("Kullanım limiti dolmak üzere; {when} sonrası başlayacak", "Usage limit almost reached; starts after {when}");
             for j in jobs.iter().filter(|j| j.state == JobState::Waiting && held(j) && !self.busy(&j.id) && j.note != note) {
-                let _ = state.jobs.update(project_id, &j.id, |j| j.note = note.clone()).await;
+                set_wait_note(state, project_id, &j.id, note.clone()).await;
             }
         }
 
@@ -1004,7 +1020,7 @@ impl Orchestrator {
     async fn mark_waiting_for_slot(&self, state: &AppState, project_id: &str, job: &Job) {
         let note = tr!("Boş slot bekleniyor", "Waiting for a free slot");
         if job.note != note {
-            let _ = state.jobs.update(project_id, &job.id, |j| j.note = note).await;
+            set_wait_note(state, project_id, &job.id, note).await;
         }
     }
 
@@ -1255,7 +1271,8 @@ impl Orchestrator {
     async fn launch(&self, project: &Project, job: &Job, resume: Option<String>, first: Option<String>, already_running: bool, first_from_user: bool) -> bool {
         let Some(state) = self.state() else { return false };
         let Some(stage) = agent_stage(job.stage) else { return false };
-        if !already_running && apply_action(state, &project.id, &job.id, Action::Start).await.is_err() {
+        // `job` is a snapshot: it may have been moved since (Backlog, a skipped stage)
+        if !already_running && apply_action_if(state, &project.id, &job.id, Action::Start, |j| j.stage == job.stage).await.is_err() {
             return false;
         }
         if !already_running
@@ -2276,6 +2293,59 @@ mod tests {
         j.priority = priority;
         j.stage = Stage::Development;
         j.tasks.push(Task { id: format!("t-{key_title}"), key: format!("{}-1", j.key), title: "t".into(), plan: String::new(), state: TaskState::Todo, depends_on: vec![], commit: None, note: None, summary: None, fix: false, tainted: false });
+    }
+
+    #[tokio::test]
+    async fn backlog_card_never_starts_by_itself() {
+        let h = harness_with("fresh", |_, p, _| p.pipeline.resume_after_restart = true).await;
+        let card = |j: &mut Job| {
+            j.title = "Idea".into();
+            j.stage = Stage::Backlog;
+            j.requirement.text = "x".into();
+            j.run_analysis = false;
+            j.run_planning = false;
+        };
+        let id = h.state.jobs.create("p1", "SF", card).await.unwrap().id;
+        h.state.usage.record(&almost_full());
+        h.state.orch.start(h.state.clone());
+        let app = crate::api::router(h.state.clone());
+        call(&app, "PUT", "/api/settings", Some(json!({ "usageHoldPercent": 90 }))).await;
+        h.state.orch.kick("p1");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        call(&app, "PUT", "/api/settings", Some(json!({ "usageHoldPercent": 0 }))).await;
+        // another job goes through the whole queue meanwhile
+        let other = fresh_job(&h, vec![tk("SF-2-1", "one", &[])]).await;
+        wait_for(&h, &other, "done", |j| j.state == JobState::Done).await;
+        let (st, _) = call(&app, "POST", &format!("/api/projects/p1/jobs/{id}/message"), Some(json!({ "text": "hi" }))).await;
+        assert_eq!(st, axum::http::StatusCode::CONFLICT);
+        let j = h.state.jobs.get("p1", &id).await.unwrap();
+        assert_eq!((j.stage, j.state, j.note.as_str()), (Stage::Backlog, JobState::Waiting, ""));
+        assert!(j.sessions.is_empty() && j.slot.is_none() && !h.state.orch.busy(&id));
+        // Start with both stages off: straight to a development agent
+        let (st, _) = call(&app, "POST", &format!("/api/projects/p1/jobs/{id}/start"), None).await;
+        assert!(st.is_success());
+        let j = wait_for(&h, &id, "done", |j| j.state == JobState::Done).await;
+        assert!(j.sessions.iter().all(|s| s.stage == Stage::Development) && !j.sessions.is_empty());
+    }
+
+    #[tokio::test]
+    async fn done_by_hand_is_not_distilled() {
+        let h = harness_with("fresh", |_, _, _| {}).await;
+        h.state.orch.start(h.state.clone());
+        let id = h.state.jobs.create("p1", "SF", |j| j.stage = Stage::Backlog).await.unwrap().id;
+        let app = crate::api::router(h.state.clone());
+        let (st, _) = call(&app, "POST", &format!("/api/projects/p1/jobs/{id}/move"), Some(json!({ "stage": "done" }))).await;
+        assert!(st.is_success());
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let j = h.state.jobs.get("p1", &id).await.unwrap();
+        assert!(j.stage == Stage::Done && j.by_hand && j.changed_files.is_none() && j.sessions.is_empty());
+        let p = h.state.store.get("p1").await.unwrap();
+        assert!(p.pipeline.memory.enabled);
+        assert_eq!(crate::memory::scheduler::backfill(&h.state, &p, true).await.unwrap(), 0);
+        let (st, _) = call(&app, "POST", &format!("/api/projects/p1/jobs/{id}/memory/redistill"), None).await;
+        assert_eq!(st, axum::http::StatusCode::CONFLICT);
+        assert!(queue_item(&h, "p1", &id).await.is_none());
+        assert!(matches!(crate::memory::distill::run(&h.state, "p1", &id).await, crate::memory::distill::Outcome::Skipped(..)));
     }
 
     #[tokio::test]

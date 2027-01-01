@@ -103,7 +103,7 @@ pub fn eval(jobs: &[Job], history: &[Entry]) -> Vec<EvalJob> {
     let mut out: Vec<EvalJob> = jobs
         .iter()
         // Split jobs carry only development cost; not counted, so they do not skew the per-job average
-        .filter(|j| j.stage == Stage::Done && j.split_from.is_none())
+        .filter(|j| j.stage == Stage::Done && !j.by_hand && j.split_from.is_none())
         .map(|j| {
             let mut e = EvalJob {
                 key: j.key.clone(),

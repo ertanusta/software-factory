@@ -342,6 +342,7 @@ fn check_block(c: &CheckRun, title: String) -> String {
 
 fn stage_name(stage: Stage) -> &'static str {
     match stage {
+        Stage::Backlog => "Backlog",
         Stage::Analysis => "Analysis",
         Stage::Planning => "Planning",
         Stage::Development => "Development",

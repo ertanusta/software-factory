@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::AppState;
 use crate::error::{ApiError, ApiResult};
-use crate::jobs::model::EventTone;
+use crate::jobs::model::{EventTone, Stage};
 use crate::jobs::routes::apply_action;
 use crate::jobs::rules::Action;
 use crate::slots::lease::{LeaseStatus, SlotLease};
@@ -113,6 +113,10 @@ pub async fn assign(state: &AppState, project_id: &str, job_id: &str, preferred:
     if job.deleting {
         return Err(ApiError::conflict(tr!("İş siliniyor", "The job is being deleted")));
     }
+    let in_backlog = || ApiError::conflict(tr!("Backlog'daki işe slot verilmez", "A job in the Backlog gets no slot"));
+    if job.stage == Stage::Backlog {
+        return Err(in_backlog());
+    }
     let lease = state.leases.acquire_marked(&project, job_id, &job.key, preferred, crate::guardrails::job_tainted(&job)).await?;
     let slot_id = lease.slot_id.clone();
     let setup = project.slots.setup_command.trim().to_string();
@@ -124,14 +128,23 @@ pub async fn assign(state: &AppState, project_id: &str, job_id: &str, preferred:
 
     let branch = worktree::branch_name(&job.key);
     let (sid, jb) = (slot_id.clone(), branch.clone());
-    state
+    let assigned = state
         .jobs
-        .update(project_id, job_id, |j| {
+        .try_update(project_id, job_id, |j| {
+            // Moved back to the Backlog while the lease was being taken
+            if j.stage == Stage::Backlog {
+                return Err(());
+            }
             j.slot = Some(sid.clone());
             j.branch = Some(jb);
             j.push_event(tr!("Slot {sid} atandı", "Assigned slot {sid}"), EventTone::Info);
+            Ok(())
         })
         .await?;
+    if matches!(assigned, Some(Err(()))) {
+        state.leases.remove(project_id, &slot_id).await;
+        return Err(in_backlog());
+    }
     state.leases.set_status(project_id, &slot_id, LeaseStatus::Preparing).await;
 
     let slot_dir = project.slots.slot_path(&project, &slot_id);
