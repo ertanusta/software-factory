@@ -897,7 +897,7 @@ export interface MemorySettings {
   enabled: boolean
   /** When distilling runs: always when there are no jobs, or only outside working hours */
   window: 'always' | 'offHours'
-  /** Project wiki (absent in old responses: off) */
+  /** Project wiki (absent in old responses: on) */
   wiki?: boolean
 }
 

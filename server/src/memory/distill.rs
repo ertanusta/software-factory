@@ -623,7 +623,11 @@ mod tests {
     async fn harness(replies: &[&str]) -> (crate::agent::testutil::Harness, tempfile::TempDir) {
         let fake = tempfile::tempdir().unwrap();
         let bin = fake_claude(fake.path(), replies);
-        let h = crate::agent::testutil::harness_with("fresh", |s, _, _| s.memory = mem_with(&s.data_dir, &bin)).await;
+        let h = crate::agent::testutil::harness_with("fresh", |s, p, _| {
+            s.memory = mem_with(&s.data_dir, &bin);
+            p.pipeline.memory.wiki = false;
+        })
+        .await;
         (h, fake)
     }
 

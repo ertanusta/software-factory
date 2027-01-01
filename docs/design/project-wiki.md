@@ -121,7 +121,7 @@ Checked when a page is about to be given, against the files in that job's worktr
 
 ## Interface
 
-- Project settings, next to memory: a "Project wiki" switch, **off by default**. It needs memory to be on.
+- Project settings, next to memory: a "Project wiki" switch, **on by default** (since 2027-01-01, also for existing projects). It needs memory to be on.
 - Memory page: a "Wiki" tab with the page list, the page, its state, its source job, "Undo last update" and
   "Delete".
 
