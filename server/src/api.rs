@@ -43,6 +43,8 @@ pub struct AppState {
     pub guard: crate::guardrails::GuardConfig,
     /// Self update from GitHub releases
     pub update: crate::update::Updater,
+    /// How full the Claude usage limits are
+    pub usage: crate::usage::UsageStore,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -72,6 +74,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/projects/{id}/claude/skills/import", post(import_skill))
         .route("/api/projects/{id}/claude/skills/{name}", axum::routing::delete(delete_skill))
         .route("/api/projects/{id}/resources", get(project_resources))
+        .route("/api/usage", get(get_usage))
         .route("/api/settings", get(get_settings).put(update_settings))
         .route("/api/events", get(events))
         .merge(crate::models::routes())
@@ -871,7 +874,20 @@ async fn get_settings(State(s): State<AppState>) -> Json<Settings> {
 }
 
 async fn update_settings(State(s): State<AppState>, Json(input): Json<UpdateSettings>) -> ApiResult<Json<Settings>> {
-    Ok(Json(s.settings.update(input).await?))
+    if input.usage_hold_percent.is_some_and(|p| p != 0 && !(50..=99).contains(&p)) {
+        return Err(ApiError::invalid(tr!("Kullanım sınırı 0 (kapalı) ya da 50–99 olmalı", "The usage threshold must be 0 (off) or 50–99")));
+    }
+    let hold = input.usage_hold_percent.is_some();
+    let settings = s.settings.update(input).await?;
+    if hold {
+        // Jobs held by the old threshold may start now
+        s.orch.kick_all().await;
+    }
+    Ok(Json(settings))
+}
+
+async fn get_usage(State(s): State<AppState>) -> Json<crate::usage::Usage> {
+    Json(s.usage.current())
 }
 
 // ---------- live events ----------
@@ -893,7 +909,12 @@ async fn events(State(s): State<AppState>) -> Sse<impl Stream<Item = Result<Even
         let c = r.ok()?;
         Event::default().event("models").json_data(&c).ok().map(Ok)
     });
+    let usage = BroadcastStream::new(s.usage.events.subscribe()).filter_map(|r| async move {
+        let u = r.ok()?;
+        Event::default().event("usage").json_data(&u).ok().map(Ok)
+    });
     let merged = futures_util::stream::select(futures_util::stream::select(projects, jobs), futures_util::stream::select(transcripts, models));
+    let merged = futures_util::stream::select(merged, usage);
     Sse::new(merged).keep_alive(KeepAlive::default())
 }
 

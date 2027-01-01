@@ -1,6 +1,6 @@
 import type {
   AppSettings, BrowserStatus, CreateJobInput, Job, SlotLease, SlotView, Stage, TranscriptItem, UpdateJobInput, ClaudeFile, ClaudeFiles, ContextBudget, MemoryLintReport, MemoryGuardStatus, MemoryAudit, MemoryModelsStatus, UpdateStatus, EvalReport, CreateProjectInput, DirListing, ExternalItem, ExternalScope, HomeInfo, IntegrationInput,
-  IntegrationUpdate, PathInspection, Project, ProjectDoc, RemoteConfigView, ResourceReport, SkillImportResult, UpdateProjectInput,
+  IntegrationUpdate, PathInspection, Project, ProjectDoc, RemoteConfigView, ResourceReport, SkillImportResult, UpdateProjectInput, Usage,
   JobMemory, ModelCatalog, MemoryHealth, MemoryNote, MemoryNotesParams, MemoryProposals, MemoryQueue, MemoryQueueItem, MemorySearchParams, MemoryTerm,
   NoteInput, NotePatch, ProposalAction, ScoredNote, SeedProposal, SeedView, TermInput,
 } from './types'
@@ -41,6 +41,7 @@ function qs(params: Record<string, string | number | string[] | undefined>): str
 
 export const api = {
   settings: () => req<AppSettings>('GET', '/api/settings'),
+  usage: () => req<Usage>('GET', '/api/usage'),
   /** Headless browser status and install for the Test stage ("Install" / "Retry") */
   browserStatus: () => req<BrowserStatus>('GET', '/api/system/browser'),
   installBrowser: () => req<BrowserStatus>('POST', '/api/system/browser/install'),
@@ -181,6 +182,7 @@ export const api = {
     onJob?: (j: Job) => void,
     onTranscript?: (jobId: string, item: TranscriptItem) => void,
     onModels?: (c: ModelCatalog) => void,
+    onUsage?: (u: Usage) => void,
   ): () => void {
     const es = new EventSource('/api/events')
     let wasOpen = false
@@ -191,6 +193,7 @@ export const api = {
       onTranscript?.(d.jobId, d.item)
     })
     es.addEventListener('models', e => onModels?.(JSON.parse((e as MessageEvent).data)))
+    es.addEventListener('usage', e => onUsage?.(JSON.parse((e as MessageEvent).data)))
     es.onopen = () => {
       // Refresh the full list for events missed during the disconnect
       if (wasOpen) onReconnect?.()

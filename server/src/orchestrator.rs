@@ -228,6 +228,8 @@ impl Orchestrator {
             return;
         }
         let Some(mut rx) = self.0.events_rx.lock().unwrap().take() else { return };
+        // A limit that was full when the server stopped is still full
+        *self.0.limit_until.lock().unwrap() = state.usage.current().limited_until;
 
         let me = self.clone();
         tokio::spawn(async move {
@@ -382,7 +384,7 @@ impl Orchestrator {
         }
     }
 
-    async fn kick_all(&self) {
+    pub async fn kick_all(&self) {
         if let Some(s) = self.state() {
             for p in s.store.list().await {
                 self.kick(&p.id);
@@ -447,6 +449,7 @@ impl Orchestrator {
         {
             let mut g = self.0.limit_until.lock().unwrap();
             *g = Some(g.map_or(until, |u| u.max(until)));
+            state.usage.set_limit(*g);
         }
         if let Some(l) = self.0.live.lock().unwrap().get_mut(key) {
             l.limited = true;
@@ -456,8 +459,7 @@ impl Orchestrator {
             Some(k) if k.starts_with("seven_day") => tr!("Haftalık", "Weekly"),
             _ => tr!("Kullanım", "Usage"),
         };
-        let at = until.with_timezone(&chrono::Local);
-        let when = if at.date_naive() == chrono::Local::now().date_naive() { at.format("%H:%M").to_string() } else { at.format("%d.%m %H:%M").to_string() };
+        let when = local_time(until);
         let note = if rl.resets_at.is_some() {
             tr!("{kind} limit doldu; {when} sonrası otomatik devam edecek", "{kind} limit reached; resumes automatically after {when}")
         } else {
@@ -482,6 +484,9 @@ impl Orchestrator {
             match *g {
                 Some(u) if u <= chrono::Utc::now() => *g = None,
                 _ => return,
+            }
+            if let Some(state) = self.state() {
+                state.usage.set_limit(None);
             }
         }
         let waiting: Vec<AgentHandle> = {
@@ -604,11 +609,22 @@ impl Orchestrator {
             return;
         }
 
+        // Close to the limit: what is left goes to the jobs that have already started
+        let hold = state.usage.hold_until(state.settings.get().await.usage_hold_percent);
+        let held = |j: &Job| hold.is_some() && j.sessions.is_empty();
+        if let Some(until) = hold {
+            let when = local_time(until);
+            let note = tr!("Kullanım limiti dolmak üzere; {when} sonrası başlayacak", "Usage limit almost reached; starts after {when}");
+            for j in jobs.iter().filter(|j| j.state == JobState::Waiting && held(j) && !self.busy(&j.id) && j.note != note) {
+                let _ = state.jobs.update(project_id, &j.id, |j| j.note = note.clone()).await;
+            }
+        }
+
         // Analysis/planning: at most MAX_DESK_AGENTS at once
         let mut desk_live = self.0.live.lock().unwrap().values().filter(|l| l.project_id == project_id && is_desk(l.stage)).count();
         let mut desk: Vec<&Job> = jobs
             .iter()
-            .filter(|j| j.state == JobState::Waiting && matches!(j.stage, Stage::Analysis | Stage::Planning) && !self.busy(&j.id))
+            .filter(|j| j.state == JobState::Waiting && matches!(j.stage, Stage::Analysis | Stage::Planning) && !self.busy(&j.id) && !held(j))
             .collect();
         queue_order(&mut desk);
         for j in desk {
@@ -624,7 +640,7 @@ impl Orchestrator {
         // Development, Test and Chain: need a slot (Test and Chain keep the development slot)
         let mut dev: Vec<&Job> = jobs
             .iter()
-            .filter(|j| j.state == JobState::Waiting && matches!(j.stage, Stage::Development | Stage::Test | Stage::Chain) && !self.busy(&j.id) && !j.deleting)
+            .filter(|j| j.state == JobState::Waiting && matches!(j.stage, Stage::Development | Stage::Test | Stage::Chain) && !self.busy(&j.id) && !j.deleting && !held(j))
             // A job at a Wait node does not ask for a slot
             .filter(|j| !(j.stage == Stage::Chain && current_node(&project, j).is_some_and(|n| n.kind.pauses())))
             .collect();
@@ -1877,6 +1893,13 @@ impl Orchestrator {
     }
 }
 
+/// `14:30`, with the date if it is not today
+fn local_time(t: chrono::DateTime<chrono::Utc>) -> String {
+    let at = t.with_timezone(&chrono::Local);
+    let today = at.date_naive() == chrono::Local::now().date_naive();
+    at.format(if today { "%H:%M" } else { "%d.%m %H:%M" }).to_string()
+}
+
 /// What to do about an analysis/planning agent that has been silent for `silent`
 #[derive(Debug, PartialEq, Eq)]
 enum Silence {
@@ -2551,6 +2574,52 @@ mod tests {
         // the queued job starts too (it also hits the limit on its first turn)
         wait_for(&h, &second.id, "second started", |j| j.state == JobState::Running).await;
         h.state.orch.stop(&second.id).await;
+    }
+
+    fn almost_full() -> serde_json::Value {
+        let resets = (chrono::Utc::now() + chrono::Duration::hours(3)).timestamp();
+        json!({"rate_limit_info": {"status": "allowed_warning", "unifiedWindows": {"five_hour": {"utilization": 0.92, "resetsAt": resets}}}})
+    }
+
+    #[tokio::test]
+    async fn new_jobs_wait_when_usage_is_high() {
+        let h = harness_with("fresh", |_, _, _| {}).await;
+        h.state.usage.record(&almost_full());
+        let app = crate::api::router(h.state.clone());
+        let (st, _) = call(&app, "PUT", "/api/settings", Some(json!({ "usageHoldPercent": 20 }))).await;
+        assert_eq!(st, axum::http::StatusCode::UNPROCESSABLE_ENTITY);
+        let (st, s) = call(&app, "PUT", "/api/settings", Some(json!({ "usageHoldPercent": 90 }))).await;
+        assert_eq!((st, &s["usageHoldPercent"]), (axum::http::StatusCode::OK, &json!(90)));
+        let (_, u) = call(&app, "GET", "/api/usage", None).await;
+        assert_eq!(u["windows"]["five_hour"]["utilization"], 0.92);
+
+        let new = fresh_job(&h, vec![tk("SF-1-1", "one", &[])]).await;
+        let started = fresh_job(&h, vec![tk("SF-2-1", "one", &[])]).await;
+        h.state.jobs.update("p1", &started, |j| j.sessions.push(session(Stage::Planning, None, chrono::Utc::now()))).await.unwrap();
+        h.state.orch.start(h.state.clone());
+        // A job that has already started goes on, the new one waits and says why
+        wait_for(&h, &started, "done", |j| j.state == JobState::Done).await;
+        let j = wait_for(&h, &new, "note", |j| j.note.contains("almost reached")).await;
+        assert!(j.state == JobState::Waiting && j.sessions.is_empty());
+        // Turned off: it starts
+        call(&app, "PUT", "/api/settings", Some(json!({ "usageHoldPercent": 0 }))).await;
+        wait_for(&h, &new, "done", |j| j.state == JobState::Done).await;
+    }
+
+    #[tokio::test]
+    async fn full_limit_survives_a_restart() {
+        let h = harness_with("analysis-done", |_, _, _| {}).await;
+        h.state.usage.set_limit(Some(chrono::Utc::now() + chrono::Duration::hours(1)));
+        let job = h.state.jobs.create("p1", "SF", |j| j.title = "a".into()).await.unwrap();
+        h.state.orch.start(h.state.clone());
+        h.state.orch.kick("p1");
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(h.state.orch.limited_until().is_some());
+        assert_eq!(h.state.jobs.get("p1", &job.id).await.unwrap().state, JobState::Waiting);
+        h.state.orch.expire_limit();
+        h.state.orch.resume_after_limit().await;
+        wait_for(&h, &job.id, "approval", |j| j.state == JobState::Approval).await;
+        assert!(crate::usage::UsageStore::load(&h.state.data_dir).current().limited_until.is_none(), "cleared on disk");
     }
 
     /// What `JobStore::load` leaves of a job that was running (or asking) when the server stopped

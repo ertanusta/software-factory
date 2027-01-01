@@ -593,6 +593,7 @@ async fn read_stdout(
                 }
             }
             Some("rate_limit_event") => {
+                state.usage.record(&ev);
                 if let Some(rl) = rate_limit_from_event(&ev) {
                     rate_limit = rl;
                 }

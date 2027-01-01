@@ -610,6 +610,7 @@ pub(crate) mod tests {
             guard: crate::guardrails::GuardConfig { claude_bin: "/nonexistent/claude".into(), ..crate::guardrails::GuardConfig::from_env() },
             data_dir: d.path().to_path_buf(),
             update: crate::update::Updater::new(None),
+            usage: crate::usage::UsageStore::load(d.path()),
         };
         let project = crate::model::Project {
             id: "p1".into(),

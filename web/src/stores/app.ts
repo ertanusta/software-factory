@@ -1,5 +1,5 @@
 import { reactive } from 'vue'
-import { api, type AppSettings, type HomeInfo, type Project } from '@/api'
+import { api, type AppSettings, type HomeInfo, type Project, type Usage } from '@/api'
 import { setLocale } from '@/i18n'
 import { loadModels, setCatalog } from '@/lib/models'
 import { jobsState, openProject, pushTranscript, upsertJob } from '@/stores/jobs'
@@ -10,6 +10,7 @@ export const appState = reactive({
   home: null as HomeInfo | null,
   projects: [] as Project[],
   settings: null as AppSettings | null,
+  usage: null as Usage | null,
   loaded: false,
   offline: false,
 })
@@ -18,6 +19,10 @@ let unsubscribe: (() => void) | null = null
 
 async function refreshProjects() {
   appState.projects = await api.listProjects()
+}
+
+async function loadUsage() {
+  try { appState.usage = await api.usage() } catch { /* shown after the next report */ }
 }
 
 export async function loadApp(force = false) {
@@ -30,6 +35,7 @@ export async function loadApp(force = false) {
     appState.projects = projects
     appState.offline = false
     loadModels().catch(() => {})
+    loadUsage()
     syncAttention()
   } catch {
     appState.offline = true
@@ -39,9 +45,10 @@ export async function loadApp(force = false) {
   unsubscribe ??= api.subscribe(upsertProject, () => {
     refreshProjects().catch(() => {}).then(syncAttention)
     loadModels().catch(() => {})
+    loadUsage()
     // The open project's state is fully refreshed, for job/slot changes missed while disconnected
     if (jobsState.projectId) openProject(jobsState.projectId).catch(() => {})
-  }, (j) => { upsertJob(j); trackJob(j) }, pushTranscript, setCatalog)
+  }, (j) => { upsertJob(j); trackJob(j) }, pushTranscript, setCatalog, (u) => { appState.usage = u })
 }
 
 export function upsertProject(p: Project) {

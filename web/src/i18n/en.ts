@@ -38,6 +38,12 @@ const en: typeof tr = {
       blocked: 'stopped', failed: 'failed', done: 'is done',
     },
   },
+  usage: {
+    title: 'Claude usage', fiveHour: '5-hour', sevenDay: 'Weekly', percent: '{n}%', resets: 'resets {when}', measured: 'reported {when}',
+    hint: 'How full the limits of your Claude account are. Claude Code reports it while an agent runs.',
+    none: 'Not known yet; it appears after the next agent run.',
+    hold: 'Hold new jobs', holdHint: 'When the 5-hour or weekly limit is this full, new jobs wait for the reset. Jobs that have started go on.', off: 'Off',
+  },
   update: {
     title: 'Updates',
     current: 'Installed version: {v}',

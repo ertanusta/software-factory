@@ -320,6 +320,16 @@ export interface ProjectDoc {
 
 export interface AppSettings {
   language: 'tr' | 'en'
+  /** New jobs wait while a Claude usage limit is at least this full; 0 = off */
+  usageHoldPercent?: number
+}
+
+/** Claude usage limits as last reported while an agent ran */
+export interface Usage {
+  at: string | null
+  /** `five_hour`, `seven_day` …; utilization is 0–1 */
+  windows: Record<string, { utilization: number; resetsAt: string | null }>
+  limitedUntil: string | null
 }
 
 export interface TokenUsage {

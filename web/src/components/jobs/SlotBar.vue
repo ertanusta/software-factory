@@ -10,6 +10,7 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import ReleaseSlotDialog from './ReleaseSlotDialog.vue'
+import UsageMeter from './UsageMeter.vue'
 
 const props = defineProps<{ slots: SlotView[]; jobs: Job[]; cost: number; selected?: string | null }>()
 const emit = defineEmits<{ select: [jobId: string] }>()
@@ -44,6 +45,7 @@ function release(id: string) {
 
 <template>
   <div class="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
+    <UsageMeter />
     <div class="flex items-center gap-1.5 text-muted-foreground">
       {{ t('jobs.totalCost') }} <span class="tabular-nums text-foreground">{{ formatCost(cost) }}</span>
     </div>

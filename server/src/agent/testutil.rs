@@ -52,6 +52,7 @@ pub(crate) async fn harness_with(scenario: &str, customize: impl FnOnce(&mut App
         procs: Default::default(),
         memory: crate::memory::testutil::mem(&data),
         guard: crate::guardrails::GuardConfig { claude_bin: "/nonexistent/claude".into(), ..crate::guardrails::GuardConfig::from_env() },
+        usage: crate::usage::UsageStore::load(&data),
         data_dir: data,
         update: crate::update::Updater::new(None),
     };

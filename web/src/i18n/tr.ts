@@ -36,6 +36,12 @@ export default {
       blocked: 'durdu', failed: 'başarısız oldu', done: 'bitti',
     },
   },
+  usage: {
+    title: 'Claude kullanımı', fiveHour: '5 saatlik', sevenDay: 'Haftalık', percent: '%{n}', resets: '{when} sıfırlanır', measured: '{when} bildirildi',
+    hint: 'Claude hesabındaki limitlerin doluluğu. Claude Code bunu bir ajan çalışırken bildirir.',
+    none: 'Henüz bilinmiyor; bir sonraki ajan çalışınca görünür.',
+    hold: 'Yeni işleri beklet', holdHint: '5 saatlik ya da haftalık limit bu kadar dolunca yeni işler sıfırlanmayı bekler. Başlamış işler sürer.', off: 'Kapalı',
+  },
   update: {
     title: 'Güncelleme',
     current: 'Kurulu sürüm: {v}',

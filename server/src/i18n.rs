@@ -73,12 +73,16 @@ pub enum Language {
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub language: Language,
+    /// New jobs wait while a Claude usage limit is at least this full; 0 = off
+    pub usage_hold_percent: u8,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateSettings {
     pub language: Option<Language>,
+    #[serde(default)]
+    pub usage_hold_percent: Option<u8>,
 }
 
 #[derive(Clone)]
@@ -107,6 +111,9 @@ impl SettingsStore {
         if let Some(l) = input.language {
             s.language = l;
             ENGLISH.store(l == Language::En, Ordering::Relaxed);
+        }
+        if let Some(p) = input.usage_hold_percent {
+            s.usage_hold_percent = p;
         }
         let tmp = self.file.with_extension("json.tmp");
         tokio::fs::write(&tmp, serde_json::to_vec_pretty(&*s)?).await?;

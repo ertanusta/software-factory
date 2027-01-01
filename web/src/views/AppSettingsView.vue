@@ -8,6 +8,7 @@ import { appState, updateSettings } from '@/stores/app'
 import AppShell from '@/components/layout/AppShell.vue'
 import MemoryModelsCard from '@/components/settings/MemoryModelsCard.vue'
 import NotificationsCard from '@/components/settings/NotificationsCard.vue'
+import UsageCard from '@/components/settings/UsageCard.vue'
 import UpdateCard from '@/components/settings/UpdateCard.vue'
 
 const languages: { code: Locale; label: string; native: string }[] = [
@@ -59,6 +60,7 @@ async function choose(code: Locale) {
       </section>
 
       <NotificationsCard />
+      <UsageCard />
       <MemoryModelsCard />
       <UpdateCard />
     </div>

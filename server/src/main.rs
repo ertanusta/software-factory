@@ -31,6 +31,7 @@ mod slots;
 mod store;
 mod ui;
 mod update;
+mod usage;
 mod workspace;
 
 use std::net::SocketAddr;
@@ -129,7 +130,7 @@ async fn main() -> anyhow::Result<()> {
 
     let package = update::package_dir();
     let orch = orchestrator::Orchestrator::new(&format!("http://127.0.0.1:{port}"));
-    let state = api::AppState { orch, models, store, settings, secrets, analysis, resources, jobs, tokens: agent_api::AgentTokens::default(), leases, transcripts: agent::transcript::Transcripts::new(&data_dir), procs: Default::default(), memory: memory::Memory::new(&data_dir, memory::MemoryConfig::from_env()), guard: guardrails::GuardConfig::from_env(), data_dir: data_dir.clone(), update: update::Updater::new(package.clone()) };
+    let state = api::AppState { orch, models, store, settings, secrets, analysis, resources, jobs, tokens: agent_api::AgentTokens::default(), leases, transcripts: agent::transcript::Transcripts::new(&data_dir), procs: Default::default(), memory: memory::Memory::new(&data_dir, memory::MemoryConfig::from_env()), guard: guardrails::GuardConfig::from_env(), data_dir: data_dir.clone(), update: update::Updater::new(package.clone()), usage: usage::UsageStore::load(&data_dir) };
     slots::watchdog::spawn(state.clone());
     // Headless Chromium for the UI test of the Test stage: if not installed, installed once in the
     // background
