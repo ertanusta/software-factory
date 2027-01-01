@@ -14,3 +14,4 @@ the code is right.
 | [memory-seeding.md](memory-seeding.md) | 2026-12-26 | Filling the memory from docs and git history |
 | [local-memory-models.md](local-memory-models.md) | 2026-12-29 | Semantic search with two local models |
 | [model-catalog.md](model-catalog.md) | 2026-12-29 | Where the list of Claude models comes from |
+| [project-wiki.md](project-wiki.md) | 2027-01-01 | Draft: short pages per area, so agents search less |
