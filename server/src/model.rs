@@ -156,6 +156,13 @@ pub struct Analysis {
     /// Start of the analysis that wrote the current documents
     #[serde(default)]
     pub documented_at: Option<DateTime<Utc>>,
+    /// Finished jobs whose work was not in the project folder when the current documents were written, so the
+    /// documents do not know them
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unmerged_jobs: Vec<String>,
+    /// While an automatic refresh runs: the result it replaces, put back if it fails or the server stops
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<Box<Analysis>>,
     pub error: Option<String>,
     pub cost_usd: Option<f64>,
     pub duration_ms: Option<u64>,

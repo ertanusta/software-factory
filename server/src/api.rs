@@ -291,7 +291,7 @@ async fn create_project(State(s): State<AppState>, Json(input): Json<CreateProje
     crate::agent::managed::sync_logged(&project).await;
 
     // The analysis agent starts as soon as the project is connected
-    analysis::start(s.store.clone(), s.analysis.for_project(&project), project.id.clone()).await?;
+    analysis::start(s.store.clone(), s.jobs.clone(), s.analysis.for_project(&project), project.id.clone()).await?;
     Ok(Json(s.store.get(&project.id).await.unwrap_or(project)))
 }
 
@@ -517,7 +517,7 @@ async fn analyze(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> Api
     let Some(project) = s.store.get(&id).await else {
         return Err(ApiError::not_found(tr!("Proje bulunamadı", "Project not found")));
     };
-    if !analysis::start(s.store.clone(), s.analysis.for_project(&project), id.clone()).await? {
+    if !analysis::start(s.store.clone(), s.jobs.clone(), s.analysis.for_project(&project), id.clone()).await? {
         return Err(ApiError::conflict(tr!("Analiz zaten çalışıyor", "Analysis is already running")));
     }
     Ok(Json(s.store.get(&id).await.unwrap()))

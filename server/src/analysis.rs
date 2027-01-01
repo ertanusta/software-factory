@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
 
+use crate::jobs::JobStore;
 use crate::claude_files;
 use crate::git::MAX_DEPTH;
 use crate::model::{ActivityItem, Analysis, AnalysisStatus, Project, Relation, RepoInfo, Run, RunKind, RunStatus, SubProject, TokenUsage};
@@ -388,19 +389,18 @@ fn claude_args(cfg: &AnalysisConfig, prompt: &str) -> Vec<String> {
 }
 
 /// Starts the analysis in the background. Returns false if it is already running.
-pub async fn start(store: Store, cfg: AnalysisConfig, id: String) -> anyhow::Result<bool> {
-    launch(store, cfg, id, false).await
+pub async fn start(store: Store, jobs: JobStore, cfg: AnalysisConfig, id: String) -> anyhow::Result<bool> {
+    launch(store, jobs, cfg, id, false).await
 }
 
 /// The same analysis started by SF itself (`doc_refresh`): it renews the documents only. The slot settings and
 /// the last suggestion stay as they are, and if it fails the previous result does too.
-pub async fn refresh(store: Store, cfg: AnalysisConfig, id: String) -> anyhow::Result<bool> {
-    launch(store, cfg, id, true).await
+pub async fn refresh(store: Store, jobs: JobStore, cfg: AnalysisConfig, id: String) -> anyhow::Result<bool> {
+    launch(store, jobs, cfg, id, true).await
 }
 
-async fn launch(store: Store, cfg: AnalysisConfig, id: String, auto: bool) -> anyhow::Result<bool> {
+async fn launch(store: Store, jobs: JobStore, cfg: AnalysisConfig, id: String, auto: bool) -> anyhow::Result<bool> {
     let mut already_running = false;
-    let mut previous = None;
     let run_id = uuid::Uuid::new_v4().to_string();
     store
         .update(&id, |p| {
@@ -424,7 +424,7 @@ async fn launch(store: Store, cfg: AnalysisConfig, id: String, auto: bool) -> an
                 usage: None,
                 error: None,
             });
-            previous = auto.then(|| p.analysis.clone());
+            let previous = auto.then(|| Box::new(p.analysis.clone()));
             p.analysis = Analysis {
                 status: AnalysisStatus::Running,
                 model: Some(cfg.model.clone()),
@@ -439,6 +439,8 @@ async fn launch(store: Store, cfg: AnalysisConfig, id: String, auto: bool) -> an
                 workspace: p.analysis.workspace.clone(),
                 workspace_applied: p.analysis.workspace_applied,
                 documented_at: p.analysis.documented_at,
+                unmerged_jobs: p.analysis.unmerged_jobs.clone(),
+                previous,
                 ..Default::default()
             };
         })
@@ -449,11 +451,17 @@ async fn launch(store: Store, cfg: AnalysisConfig, id: String, auto: bool) -> an
     }
 
     tokio::spawn(async move {
+        // Before the agent reads the folder: what is merged while it works may or may not get into the documents
+        let unmerged = match store.get(&id).await {
+            Some(p) => crate::doc_refresh::unmerged_jobs(&p, &jobs.list(&id).await).await,
+            None => vec![],
+        };
         let result = run(&store, &cfg, &id, &run_id).await;
         let finished = Utc::now();
         let _ = store
             .update(&id, |p| {
                 let a = &mut p.analysis;
+                let previous = a.previous.take();
                 a.finished_at = Some(finished);
                 a.duration_ms = a.started_at.map(|s| (finished - s).num_milliseconds().max(0) as u64);
                 let duration_ms = a.duration_ms;
@@ -470,6 +478,7 @@ async fn launch(store: Store, cfg: AnalysisConfig, id: String, auto: bool) -> an
                         a.doc_path = Some(out.doc.to_string_lossy().into_owned());
                         a.cost_usd = out.cost;
                         a.documented_at = a.started_at;
+                        a.unmerged_jobs = unmerged;
                         a.activity.push(ActivityItem { at: finished, text: tr!("Analiz tamamlandı", "Analysis complete") });
                         if !auto {
                             // Slot layout: the suggestion is applied directly if the user has not set it by hand
@@ -492,7 +501,7 @@ async fn launch(store: Store, cfg: AnalysisConfig, id: String, auto: bool) -> an
                         tracing::warn!(project = %p.id, "analysis failed: {e:#}");
                         match previous {
                             // The run keeps the error
-                            Some(before) => *a = before,
+                            Some(before) => *a = *before,
                             None => {
                                 a.status = AnalysisStatus::Failed;
                                 a.error = Some(format!("{e:#}"));
