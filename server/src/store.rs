@@ -38,7 +38,10 @@ impl Store {
                 let done = p.runs.iter().rev().find(|r| r.status == RunStatus::Done).and_then(|r| r.started_at);
                 p.analysis.documented_at = done.or(p.analysis.started_at);
             }
-            if p.analysis.status == AnalysisStatus::Running {
+            if let Some(previous) = p.analysis.previous.take() {
+                // An automatic refresh: its run below keeps the error
+                p.analysis = *previous;
+            } else if p.analysis.status == AnalysisStatus::Running {
                 p.analysis.status = AnalysisStatus::Failed;
                 p.analysis.error = Some(interrupted.clone());
             }

@@ -90,6 +90,8 @@ fn stage_name(s: Stage) -> String {
 fn advance(job: &mut Job, to: Stage, pipeline: &PipelineSettings) {
     // Approved/checked tips are valid only for that push node
     job.push_heads = None;
+    // Answers belong to the stage that asked
+    job.answers_pending = false;
     job.chain_node = if to == Stage::Chain { pipeline.chain.first().map(|n| n.id.clone()) } else { None };
     job.stage = to;
     job.state = if to == Stage::Done { JobState::Done } else { JobState::Waiting };
@@ -104,7 +106,7 @@ fn advance(job: &mut Job, to: Stage, pipeline: &PipelineSettings) {
 /// The request text is needed before any stage can start
 pub fn check_request(r: &Requirement) -> Result<(), RuleError> {
     if r.text.trim().is_empty() {
-        return Err(RuleError::Invalid(err_tr!("Başlatmadan önce isteri yazın", "Write the requirement before starting the job")));
+        return Err(RuleError::Invalid(err_tr!("Başlatmadan önce isteri yaz", "Write the requirement before starting the job")));
     }
     Ok(())
 }
@@ -125,8 +127,14 @@ fn spec_from_request(r: &Requirement) -> String {
     s
 }
 
-/// Planning is off: a single task with the spec as its plan, then Development
+/// Planning is off: a single task with the spec as its plan, then Development. A job that comes back with the
+/// spec it was developed from keeps the task it has.
 fn skip_planning(job: &mut Job, pipeline: &PipelineSettings) {
+    let spec = job.spec.as_deref().unwrap_or_default().trim();
+    if job.tasks.iter().any(|t| !t.fix && t.plan.trim() == spec) {
+        job.push_event(tr!("Planlama atlandı; ister değişmediği için yeni parça eklenmedi", "Planning skipped; no new task, the requirement has not changed"), EventTone::Info);
+        return advance(job, Stage::Development, pipeline);
+    }
     let task = Task {
         id: uuid::Uuid::new_v4().to_string(),
         key: gate::next_task_key(job),
@@ -392,6 +400,7 @@ pub fn apply(job: &mut Job, action: Action, pipeline: &PipelineSettings) -> Resu
             }
             if job.questions.iter().all(|q| q.answer.is_some()) {
                 job.state = S::Running;
+                job.answers_pending = true;
                 job.push_event(tr!("Sorular cevaplandı", "Questions answered"), EventTone::Info);
             }
         }
@@ -580,7 +589,7 @@ pub fn apply(job: &mut Job, action: Action, pipeline: &PipelineSettings) -> Resu
                 gate::Outcome::Hold | gate::Outcome::Advance => {
                     let n = check.failures.len();
                     job.state = S::Blocked;
-                    job.note = tr!("Test kaldı: {n} hata (tur {used}/{max})", "Test failed: {n} failure(s) (round {used}/{max})");
+                    job.note = tr!("Test başarısız: {n} hata (tur {used}/{max})", "Test failed: {n} failure(s) (round {used}/{max})");
                     job.push_event(job.note.clone(), EventTone::Warn);
                     if used >= max {
                         job.push_event(tr!("Düzeltme turu sınırı doldu", "Fix round limit reached"), EventTone::Warn);
@@ -827,7 +836,7 @@ fn route(job: &mut Job, n: &chain::ChainNode, target: &chain::Target, passed: bo
     use JobState as S;
     job.phase = None;
     let a = &n.name;
-    let (verdict, tone) = if passed { (tr!("geçti", "passed"), EventTone::Ok) } else { (tr!("kaldı", "failed"), EventTone::Warn) };
+    let (verdict, tone) = if passed { (tr!("geçti", "passed"), EventTone::Ok) } else { (tr!("başarısız", "failed"), EventTone::Warn) };
 
     if let chain::Target::Unsupported(_) = target {
         job.push_event(
@@ -857,7 +866,7 @@ fn route(job: &mut Job, n: &chain::ChainNode, target: &chain::Target, passed: bo
                 gate::Outcome::Rework => gate::rework(job),
                 gate::Outcome::Hold | gate::Outcome::Advance => {
                     job.state = S::Blocked;
-                    job.note = tr!("Zincir adımı kaldı: '{a}' (tur {used}/{max})", "Chain step failed: '{a}' (round {used}/{max})");
+                    job.note = tr!("Zincir adımı başarısız: '{a}' (tur {used}/{max})", "Chain step failed: '{a}' (round {used}/{max})");
                     job.push_event(job.note.clone(), EventTone::Warn);
                     if used >= max {
                         job.push_event(tr!("Düzeltme turu sınırı doldu", "Fix round limit reached"), EventTone::Warn);
@@ -2276,6 +2285,29 @@ mod tests {
         let mut j = job();
         j.tasks.push(task(TaskState::Todo));
         assert!(apply(&mut j, choose(None, Some(false)), &p).is_err());
+    }
+
+    #[test]
+    fn a_skipped_plan_is_not_added_twice() {
+        let p = PipelineSettings::default();
+        let back_in_analysis = || {
+            let mut j = card(false, false);
+            apply(&mut j, Action::LeaveBacklog, &p).unwrap();
+            j.tasks[0].state = TaskState::Done;
+            apply(&mut j, Action::Move(Stage::Done), &p).unwrap();
+            apply(&mut j, Action::Move(Stage::Analysis), &p).unwrap();
+            assert_eq!((j.stage, j.run_analysis, j.tasks.len()), (Stage::Analysis, true, 1));
+            j
+        };
+        let mut j = back_in_analysis();
+        apply(&mut j, choose(Some(false), None), &p).unwrap();
+        assert_eq!((j.stage, j.state, j.tasks.len(), j.tasks[0].state), (Stage::Development, JobState::Waiting, 1, TaskState::Done));
+        // a changed requirement is new work
+        let mut j = back_in_analysis();
+        j.requirement.text = "Export orders as XML.".into();
+        apply(&mut j, choose(Some(false), None), &p).unwrap();
+        assert_eq!((j.stage, j.tasks.len(), j.tasks[1].state), (Stage::Development, 2, TaskState::Todo));
+        assert!(j.tasks[1].plan.contains("XML") && j.tasks[1].key != j.tasks[0].key);
     }
 
     #[test]

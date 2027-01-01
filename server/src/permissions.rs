@@ -1836,23 +1836,23 @@ pub(crate) fn scope_current(scope: &crate::agent_api::TokenScope, j: &Job) -> bo
     scope.stage == j.stage && scope.node == j.chain_node.clone().filter(|_| j.stage == Stage::Chain) && scope.round == j.fix_rounds
 }
 
-/// Records an approval given by autonomous mode: an event on the job and a note in the chat. Without the
-/// record there is no approval.
+/// Records an approval given by autonomous mode: in the job's list of approvals, as an event and as a note in
+/// the chat. Without the record there is no approval.
 async fn approved_automatically(s: &AppState, scope: &crate::agent_api::TokenScope, request: Option<&str>, command: &str) -> ApiResult<()> {
     let text = crate::autonomous::approved_text(command);
     let waiting = |j: &Job| request.is_none_or(|id| j.permissions.iter().any(|p| p.id == id));
     s.jobs
         .try_update(&scope.project_id, &scope.job_id, |j| {
             if !waiting(j) {
-                return Err(());
+                return Err(ApiError::not_found("permission request"));
             }
+            crate::approvals::add(&s.data_dir, &j.id, j.stage, command)?;
             j.permissions.retain(|p| Some(p.id.as_str()) != request);
-            j.push_event(text.clone(), EventTone::Info);
+            j.push_approval(text.clone());
             Ok(())
         })
         .await?
-        .and_then(Result::ok)
-        .ok_or_else(|| ApiError::not_found("permission request"))?;
+        .ok_or_else(|| ApiError::not_found("permission request"))??;
     crate::autonomous::note(s, &scope.job_id, vec![text]).await;
     Ok(())
 }
@@ -2484,6 +2484,11 @@ mod tests {
         assert!(j.events.iter().any(|e| e.text.contains("cd web && npm test")) && j.permissions.is_empty());
         assert!(s.transcripts.read(&jid, 50).await.iter().any(|i| serde_json::to_string(i).unwrap().contains("cd web && npm test")));
         assert_eq!(p.slots.agent_commands, "npm\npytest");
+        // the whole list, one by one
+        let (_, list) = crate::jobs::routes::tests::call(&app, "GET", &format!("/api/projects/p1/jobs/{jid}/approvals"), None).await;
+        let list = list.as_array().unwrap();
+        assert_eq!((list.len(), j.auto_approvals), (2, 2));
+        assert_eq!((&list[0]["command"], &list[0]["stage"]), (&json!("cd web && npm test"), &json!("development")));
         // still the user's: risky commands, edits of control files and outside the slot, other tools, no sandbox
         for c in ["sudo ls", "curl http://localhost", "rm -rf ../x", "git push --force", "frobnicate"] {
             assert!(bash(c).await.is_ok(), "{c}");

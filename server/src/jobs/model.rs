@@ -10,6 +10,9 @@ use crate::model::{RunStatus, TokenUsage};
 
 /// Maximum number of events kept on a job
 pub const MAX_EVENTS: usize = 200;
+/// Maximum number of automatic approvals among the events of a job; they have a limit of their own so that
+/// hundreds of them do not push out the history. The full list is in `approvals`.
+pub const MAX_AUTO_EVENTS: usize = 30;
 /// Maximum number of gate runs kept on a job
 pub const MAX_CHECKS: usize = 60;
 /// Maximum bytes in a gate report
@@ -254,6 +257,9 @@ pub struct JobEvent {
     pub at: DateTime<Utc>,
     pub text: String,
     pub tone: EventTone,
+    /// A command or edit allowed by autonomous mode
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto: bool,
 }
 
 /// Handoff note the agent left before `sf ask` (goes into the first message of the fresh session)
@@ -263,6 +269,10 @@ pub struct Handoff {
     pub stage: Stage,
     pub text: String,
     pub created_at: DateTime<Utc>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 fn yes() -> bool {
@@ -364,6 +374,13 @@ pub struct Job {
     /// Stages in which autonomous mode answered a round of questions, one entry per round
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub auto_answers: Vec<Stage>,
+    /// How many commands and edits autonomous mode allowed (`approvals` has the list)
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub auto_approvals: u32,
+    /// Questions of this stage are answered but the answers have not reached the agent yet. On disk, so that
+    /// they are not lost in a restart; cleared after the message with them was sent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub answers_pending: bool,
     /// State of the Wait node (while the job is on a Wait node)
     #[serde(default)]
     pub wait: Option<WaitStatus>,
@@ -638,6 +655,8 @@ impl Job {
             external: None,
             imported: false,
             auto_answers: vec![],
+            auto_approvals: 0,
+            answers_pending: false,
             wait: None,
             wait_fires: 0,
             done_at: None,
@@ -681,13 +700,25 @@ impl Job {
 
     /// Adds an event (at most `MAX_EVENTS`, old ones are dropped) and updates `updated_at`.
     pub fn push_event(&mut self, text: impl Into<String>, tone: EventTone) {
-        let now = Utc::now();
-        self.events.push(JobEvent { at: now, text: text.into(), tone });
-        if self.events.len() > MAX_EVENTS {
-            let n = self.events.len() - MAX_EVENTS;
-            self.events.drain(..n);
-        }
-        self.updated_at = now;
+        self.add_event(JobEvent { at: Utc::now(), text: text.into(), tone, auto: false }, MAX_EVENTS);
+    }
+
+    /// An approval given by autonomous mode: at most `MAX_AUTO_EVENTS`, apart from the other events.
+    pub fn push_approval(&mut self, text: impl Into<String>) {
+        self.auto_approvals += 1;
+        self.add_event(JobEvent { at: Utc::now(), text: text.into(), tone: EventTone::Info, auto: true }, MAX_AUTO_EVENTS);
+    }
+
+    fn add_event(&mut self, event: JobEvent, max: usize) {
+        let auto = event.auto;
+        self.updated_at = event.at;
+        self.events.push(event);
+        let mut extra = self.events.iter().filter(|e| e.auto == auto).count().saturating_sub(max);
+        self.events.retain(|e| {
+            let drop = extra > 0 && e.auto == auto;
+            extra -= drop as usize;
+            !drop
+        });
     }
 }
 

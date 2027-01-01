@@ -1,5 +1,5 @@
 import type {
-  AppSettings, BrowserStatus, CreateJobInput, Job, SlotLease, SlotView, Stage, TranscriptItem, UpdateJobInput, ClaudeFile, ClaudeFiles, ContextBudget, MemoryLintReport, MemoryGuardStatus, MemoryAudit, MemoryModelsStatus, UpdateStatus, EvalReport, CreateProjectInput, DirListing, ExternalItem, ExternalScope, HomeInfo, IntegrationInput,
+  Approval, AppSettings, BrowserStatus, CreateJobInput, Job, SlotLease, SlotView, Stage, TranscriptItem, UpdateJobInput, ClaudeFile, ClaudeFiles, ContextBudget, MemoryLintReport, MemoryGuardStatus, MemoryAudit, MemoryModelsStatus, UpdateStatus, EvalReport, CreateProjectInput, DirListing, ExternalItem, ExternalScope, HomeInfo, IntegrationInput,
   IntegrationUpdate, PathInspection, Project, ProjectDoc, DocRefreshStatus, Unmerged, RemoteConfigView, ResourceReport, SkillImportResult, UpdateProjectInput, Usage, JobDiff, ReviewNote,
   JobMemory, ModelCatalog, MemoryHealth, MemoryNote, MemoryNotesParams, MemoryProposals, MemoryQueue, MemoryQueueItem, MemorySearchParams, MemoryTerm,
   NoteInput, NotePatch, ProposalAction, ScoredNote, SeedProposal, SeedView, TermInput, WikiPage,
@@ -117,6 +117,7 @@ export const api = {
   /** The user's own notes; jobs come without them */
   userNotes: (id: string, jobId: string) => req<{ text: string }>('GET', `/api/projects/${id}/jobs/${jobId}/user-notes`),
   saveUserNotes: (id: string, jobId: string, text: string) => req<void>('PUT', `/api/projects/${id}/jobs/${jobId}/user-notes`, { text }),
+  approvals: (id: string, jobId: string) => req<Approval[]>('GET', `/api/projects/${id}/jobs/${jobId}/approvals`),
   deleteJob: (id: string, jobId: string) => req<void>('DELETE', `/api/projects/${id}/jobs/${jobId}`),
   answerJob: (id: string, jobId: string, answers: { id: string; answer: string[] }[]) =>
     req<Job>('POST', `/api/projects/${id}/jobs/${jobId}/answer`, { answers }),

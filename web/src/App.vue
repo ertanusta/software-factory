@@ -5,6 +5,8 @@ import { Toaster } from '@/components/ui/sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { waitingCount } from '@/stores/notify'
 
+const TOAST_BOTTOM = 'calc(4.25rem + env(safe-area-inset-bottom))'
+
 // Follow the system theme
 const dark = usePreferredDark()
 watchEffect(() => document.documentElement.classList.toggle('dark', dark.value))
@@ -16,5 +18,6 @@ watchEffect(() => { document.title = waitingCount.value ? `(${waitingCount.value
   <TooltipProvider>
     <RouterView />
   </TooltipProvider>
-  <Toaster position="bottom-center" :theme="dark ? 'dark' : 'light'" rich-colors close-button />
+  <!-- Above the row of buttons at the bottom of cards and dialogs -->
+  <Toaster position="bottom-center" :offset="{ bottom: TOAST_BOTTOM }" :mobile-offset="{ bottom: TOAST_BOTTOM }" :theme="dark ? 'dark' : 'light'" rich-colors close-button />
 </template>

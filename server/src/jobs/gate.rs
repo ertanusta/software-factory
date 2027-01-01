@@ -212,9 +212,9 @@ pub fn rework(job: &mut Job) {
     job.chain_node = None;
     job.note.clear();
     let text = match chain_step(&check) {
-        Some(name) => tr!("Zincir adımı '{name}' kaldı; düzeltme turu {k} geliştirmeye alındı", "Chain step '{name}' failed; fix round {k} sent to development"),
+        Some(name) => tr!("Zincir adımı '{name}' başarısız; düzeltme turu {k} geliştirmeye alındı", "Chain step '{name}' failed; fix round {k} sent to development"),
         None if check.passed => tr!("Denenmemiş maddeler geliştirmeye alındı (düzeltme turu {k})", "Untested items sent to development (fix round {k})"),
-        None => tr!("Test kaldı; düzeltme turu {k} geliştirmeye alındı", "Test failed; fix round {k} sent to development"),
+        None => tr!("Test başarısız; düzeltme turu {k} geliştirmeye alındı", "Test failed; fix round {k} sent to development"),
     };
     job.push_event(text, EventTone::Warn);
 }

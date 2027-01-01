@@ -57,8 +57,6 @@ struct Live {
     released: bool,
     /// Hit the usage limit; a continue message will be sent when the limit resets
     limited: bool,
-    /// Autonomous mode answered the questions of the running turn: the answers are sent when it ends
-    answers_ready: bool,
     /// Task done, process closing: on exit the next task starts in a fresh session
     advance: bool,
     /// The user was told that this agent is silent; cleared when it writes again
@@ -98,6 +96,9 @@ struct Inner {
     memory_wake: Notify,
     /// Wait jobs whose source is being read right now (one read at a time per job)
     wait_checks: Mutex<HashSet<String>>,
+    /// Job → held while its answers are delivered: the answer request and the end of the turn can both ask
+    /// for it
+    delivering: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Test hook: after the node job is set to Running, waits for the (first, second) signal
     #[cfg(test)]
     node_hook: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
@@ -203,6 +204,7 @@ impl Orchestrator {
             memory_interval: Mutex::new(MEMORY_INTERVAL),
             memory_wake: Notify::new(),
             wait_checks: Mutex::new(HashSet::new()),
+            delivering: Mutex::new(HashMap::new()),
             #[cfg(test)]
             node_hook: Mutex::new(None),
         }))
@@ -443,13 +445,6 @@ impl Orchestrator {
         self.0.perms.lock().unwrap().remove(id).is_some_and(|tx| tx.send(d).is_ok())
     }
 
-    /// The open questions of the job's running turn have been answered (`autonomous::answer`)
-    pub fn answers_ready(&self, job_id: &str) {
-        if let Some(l) = self.0.live.lock().unwrap().get_mut(job_id) {
-            l.answers_ready = true;
-        }
-    }
-
     pub fn perm_forget(&self, id: &str) {
         self.0.perms.lock().unwrap().remove(id);
     }
@@ -514,22 +509,40 @@ impl Orchestrator {
                 state.usage.set_limit(None);
             }
         }
-        let waiting: Vec<AgentHandle> = {
+        let waiting: Vec<(String, String, AgentHandle)> = {
             let mut g = self.0.live.lock().unwrap();
             g.values_mut()
                 .filter(|l| l.limited && !l.killed && !l.closing)
                 .map(|l| {
                     l.limited = false;
                     l.nudges = 0;
-                    l.handle.clone()
+                    (l.project_id.clone(), l.job_id.clone(), l.handle.clone())
                 })
                 .collect()
         };
         tracing::info!(agents = waiting.len(), "usage limit reset: resuming agents");
-        for h in waiting {
-            h.send(prompts::limit_reset()).await;
+        for (project_id, job_id, h) in waiting {
+            self.continue_after_limit(&project_id, &job_id, &h).await;
         }
         self.kick_all().await;
+    }
+
+    async fn continue_after_limit(&self, project_id: &str, job_id: &str, h: &AgentHandle) {
+        let Some(state) = self.state() else { return };
+        // If a delivery is under way the answers arrive on their own
+        let lock = self.delivery_lock(job_id);
+        let claim = lock.try_lock().ok();
+        let job = if claim.is_some() { state.jobs.get(project_id, job_id).await } else { None };
+        let msg = job.map_or_else(|| prompts::limit_reset().to_string(), |j| prompts::with_pending_answers(&j, prompts::limit_reset().into()));
+        if h.send(&msg).await && claim.is_some() {
+            answers_delivered(state, project_id, job_id, &msg).await;
+        }
+    }
+
+    fn delivery_lock(&self, job_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut g = self.0.delivering.lock().unwrap();
+        g.retain(|_, l| Arc::strong_count(l) > 1);
+        g.entry(job_id.to_string()).or_default().clone()
     }
 
     #[cfg(test)]
@@ -1418,6 +1431,8 @@ impl Orchestrator {
             }
             m
         });
+        // Whatever the agent starts with: answers it has not seen yet go along
+        first_message = prompts::with_pending_answers(job, first_message);
         // Also when a new session starts from a handoff note or a user message
         if resume.is_none() && !wiki.is_empty() {
             first_message.push_str("\n\n");
@@ -1494,6 +1509,7 @@ impl Orchestrator {
             disallowed,
         };
         let new_session = spec.resume.is_none();
+        let sent = spec.first_message.clone();
         match runner::spawn(state, spec, self.0.events_tx.clone()).await {
             Ok(handle) => {
                 tracing::debug!(job = %job.key, session = %handle.session_row_id, "agent started");
@@ -1522,6 +1538,8 @@ impl Orchestrator {
                 if let (Some(slot), Some(pid)) = (&slot, handle.pid) {
                     state.leases.set_agent_pid(&project.id, slot, Some(pid)).await;
                 }
+                // Before the end of its first turn can be seen
+                answers_delivered(state, &project.id, &job.id, &sent).await;
                 self.0.live.lock().unwrap().insert(
                     job.id.clone(),
                     Live {
@@ -1530,7 +1548,6 @@ impl Orchestrator {
                         stage,
                         project_id: project.id.clone(),
                         nudges: 0,
-                        answers_ready: false,
                         deadline: None,
                         closing: false,
                         killed: false,
@@ -1555,12 +1572,8 @@ impl Orchestrator {
     /// session.
     pub async fn deliver_answers(&self, project_id: &str, job_id: &str) {
         let Some(state) = self.state() else { return };
-        let Some(project) = state.store.get(project_id).await else { return };
-        let Some(job) = state.jobs.get(project_id, job_id).await else { return };
-        // Wait if there is still an unanswered question (Question)
-        if job.state != JobState::Running {
-            return;
-        }
+        let lock = self.delivery_lock(job_id);
+        let _one_at_a_time = lock.lock().await;
         // Wait until the process killed on timeout has fully exited
         for _ in 0..100 {
             let killed = self.0.live.lock().unwrap().get(job_id).is_some_and(|l| l.killed || l.closing);
@@ -1568,6 +1581,12 @@ impl Orchestrator {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let Some(project) = state.store.get(project_id).await else { return };
+        let Some(job) = state.jobs.get(project_id, job_id).await else { return };
+        // Wait if there is still an unanswered question (Question); nothing to do if the agent has the answers
+        if job.state != JobState::Running || !job.answers_pending {
+            return;
         }
         let msg = prompts::answers_message(&job);
         let handle = {
@@ -1581,6 +1600,7 @@ impl Orchestrator {
         if let Some(h) = handle
             && h.send(&msg).await
         {
+            answers_delivered(state, project_id, job_id, &msg).await;
             return;
         }
         let threshold = project.pipeline.handoff_context_tokens;
@@ -1744,8 +1764,10 @@ impl Orchestrator {
                         }
                         self.close_agent(job_id).await;
                     }
-                    JobState::Running if self.0.live.lock().unwrap().get_mut(job_id).is_some_and(|l| std::mem::take(&mut l.answers_ready)) => {
-                        self.deliver_answers(&project_id, job_id).await;
+                    JobState::Running if job.answers_pending => {
+                        // Not awaited: it may wait for the exit of a process, which is reported here
+                        let (me, job_id) = (self.clone(), job_id.to_string());
+                        tokio::spawn(async move { me.deliver_answers(&project_id, &job_id).await });
                     }
                     JobState::Running => {
                         let nudge = {
@@ -2053,6 +2075,19 @@ fn activate_next(job: &mut Job) -> Option<Task> {
     let t = job.tasks[i].clone();
     job.push_event(tr!("Parça başladı: {}", "Task started: {}", t.key), EventTone::Info);
     Some(t)
+}
+
+/// `text` has been sent to the agent. If it had all the answers of the job, they are no longer pending; an
+/// answer that came in meanwhile still is.
+async fn answers_delivered(state: &AppState, project_id: &str, job_id: &str, text: &str) {
+    let _ = state
+        .jobs
+        .update(project_id, job_id, |j| {
+            if j.answers_pending && text.contains(&prompts::answers_message(j)) {
+                j.answers_pending = false;
+            }
+        })
+        .await;
 }
 
 /// Slot released by the user: the running job counts as blocked, not failed.
@@ -2936,6 +2971,94 @@ mod tests {
         let sent = std::fs::read_to_string(format!("{}.msgs", h.log.display())).unwrap();
         assert!(sent.contains("options you recommended") && sent.contains("A: b"), "{sent}");
         assert!(!j.events.iter().any(|e| e.tone == EventTone::Error));
+    }
+
+    /// A question of the development stage, answered
+    fn answered(j: &mut Job) {
+        j.questions = vec![serde_json::from_value(json!({ "id": "q1", "question": "Which one?", "stage": "development", "answer": ["b"] })).unwrap()];
+        j.answers_pending = true;
+    }
+
+    /// The messages that had the answer in them
+    async fn answers_sent(h: &Harness, id: &str) -> Vec<String> {
+        let has = |i| match i {
+            crate::agent::transcript::TranscriptItem::User { text, .. } if text.contains("Q: Which one?\nA: b") => Some(text),
+            _ => None,
+        };
+        h.state.transcripts.read(id, 100).await.into_iter().filter_map(has).collect()
+    }
+
+    async fn wait_for_agent(h: &Harness, id: &str) {
+        for _ in 0..200 {
+            if h.state.orch.has_agent(id) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("no agent started");
+    }
+
+    #[tokio::test]
+    async fn answers_survive_a_restart() {
+        let h = restarted(true).await;
+        let id = fresh_job(&h, vec![tk("SF-1-1", "one", &[])]).await;
+        // Answered; the server stops before the turn ends
+        h.state
+            .jobs
+            .update("p1", &id, |j| {
+                j.tasks[0].state = TaskState::Active;
+                j.state = JobState::Question;
+                answered(j);
+                (j.questions[0].answer, j.answers_pending) = (None, false);
+                crate::jobs::rules::apply(j, Action::Answer(vec![("q1".into(), vec!["b".into()])]), &Default::default()).unwrap();
+            })
+            .await
+            .unwrap();
+        let on_disk = crate::jobs::JobStore::load(&h.state.data_dir).await.unwrap().get("p1", &id).await.unwrap();
+        assert!(on_disk.answers_pending && on_disk.interrupted == Some(JobState::Running));
+        h.state.jobs.update("p1", &id, |j| interrupt(j, JobState::Running, "s-old")).await.unwrap();
+        h.state.orch.start(h.state.clone());
+        let j = wait_for(&h, &id, "done", |j| j.state == JobState::Done).await;
+        assert!(!j.answers_pending);
+        let sent = answers_sent(&h, &id).await;
+        assert!(sent.len() == 1 && sent[0].starts_with(prompts::server_restarted()), "{sent:?}");
+    }
+
+    #[tokio::test]
+    async fn answers_go_along_after_the_usage_limit() {
+        let h = harness_with("fresh", |_, _, _| {}).await;
+        let id = fresh_job(&h, vec![tk("SF-1-1", "wait", &[])]).await;
+        h.state.orch.start(h.state.clone());
+        wait_for_agent(&h, &id).await;
+        h.state.jobs.update("p1", &id, answered).await.unwrap();
+        h.state.orch.pause_for_limit(&id, "p1", &id, RateLimit { resets_at: None, kind: None }).await;
+        h.state.orch.expire_limit();
+        h.state.orch.resume_after_limit().await;
+        let j = wait_for(&h, &id, "done", |j| j.state == JobState::Done).await;
+        assert!(!j.answers_pending);
+        let sent = answers_sent(&h, &id).await;
+        assert!(sent.len() == 1 && sent[0].starts_with(prompts::limit_reset()), "{sent:?}");
+    }
+
+    #[tokio::test]
+    async fn answers_are_delivered_once() {
+        let h = harness_with("fresh", |_, _, _| {}).await;
+        let id = fresh_job(&h, vec![tk("SF-1-1", "wait", &[])]).await;
+        h.state.orch.start(h.state.clone());
+        wait_for_agent(&h, &id).await;
+        h.state.jobs.update("p1", &id, answered).await.unwrap();
+        let orch = &h.state.orch;
+        tokio::join!(orch.deliver_answers("p1", &id), orch.deliver_answers("p1", &id), orch.deliver_answers("p1", &id));
+        wait_for(&h, &id, "done", |j| j.state == JobState::Done).await;
+        assert_eq!(answers_sent(&h, &id).await.len(), 1);
+        // an answer that came in while the others were on their way is still to be sent
+        let again = |j: &mut Job| {
+            j.stage = Stage::Development;
+            answered(j);
+        };
+        h.state.jobs.update("p1", &id, again).await.unwrap();
+        answers_delivered(&h.state, "p1", &id, "Q: Something else").await;
+        assert!(h.state.jobs.get("p1", &id).await.unwrap().answers_pending);
     }
 
     #[tokio::test]

@@ -33,6 +33,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/projects/{id}/jobs/{jobId}/start", post(start))
         .route("/api/projects/{id}/jobs/{jobId}/stop", post(stop))
         .route("/api/projects/{id}/jobs/{jobId}/transcript", get(transcript))
+        .route("/api/projects/{id}/jobs/{jobId}/approvals", get(crate::approvals::list))
         .route("/api/projects/{id}/jobs/{jobId}/token", post(issue_token))
         .route("/api/projects/{id}/jobs/{jobId}/external", axum::routing::put(link_external).delete(unlink_external))
         .route("/api/projects/resolve", get(resolve_project))
@@ -306,6 +307,7 @@ async fn remove(State(s): State<AppState>, UrlPath((id, job_id)): UrlPath<(Strin
     }
     s.orch.kick(&id);
     s.transcripts.remove(&job_id).await;
+    crate::approvals::remove(&s.data_dir, &job_id).await;
     crate::agent::browser::remove_artifacts(&s.data_dir, &id, &job_id).await;
     // Remove from the distill queue (its notes stay); if there is no database it is not opened
     if s.memory.db_path(&id).map(|p| p.exists()).unwrap_or(false) {

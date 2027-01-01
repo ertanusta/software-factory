@@ -1,15 +1,16 @@
 //! Is the work of a finished job in what the project folder has checked out? SF never merges anything by
 //! itself, so without a merge step in the chain the work stays on the job's branch.
 //!
-//! Cheap enough to ask when a page opens: one git call per repo lists the branches that are not merged, and the
-//! comparison of a single branch is remembered by the two commits it depends on.
+//! Cheap enough to ask when a page opens: a few git calls per repo list the branches that are not merged, and
+//! the comparison of a single branch is remembered: for good if it was merged, otherwise until the next commit.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use axum::Json;
 use axum::extract::{Path as UrlPath, State};
+use futures_util::StreamExt;
 use serde::Serialize;
 
 use crate::api::AppState;
@@ -18,14 +19,30 @@ use crate::git::git_out;
 use crate::jobs::model::{Job, Stage};
 use crate::model::Project;
 
-/// (HEAD, branch tip) → are the files the branch changed the same in both
-static SAME_FILES: Mutex<Option<HashMap<(String, String), bool>>> = Mutex::new(None);
-const CACHE_LIMIT: usize = 5000;
+/// What is known about the branches of a repo, by tip
+#[derive(Default)]
+struct Known {
+    /// Checked out commit `open` was compared with
+    head: String,
+    /// Merged by a squash or a rebase. Stays true for good: later changes to the same files do not undo a merge.
+    merged: HashSet<String>,
+    /// Not merged as of `head`
+    open: HashSet<String>,
+}
+
+/// (repo, checked out branch) → what is known. The inner lock is held while comparing, so requests that come
+/// at the same time share one round of work.
+type Cache = HashMap<(String, String), Arc<tokio::sync::Mutex<Known>>>;
+static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
+/// Repos and branches remembered at the same time
+const CACHE_LIMIT: usize = 100;
+/// Branches compared at the same time
+const PARALLEL: usize = 6;
 /// File names shown per overlapping job
 const SHOWN_FILES: usize = 5;
 
 /// Branches of a repo that its checked out commit does not contain
-struct RepoState {
+pub struct RepoState {
     root: String,
     rel_path: String,
     /// Checked out branch; the short commit if none is
@@ -53,42 +70,79 @@ impl Merges {
         Merges(out)
     }
 
-    /// The first repo, if any, whose checked out commit lacks the job's work: the branch is not contained, and
-    /// the files it changed differ (they would not after a squash or rebase merge, unless they were changed
-    /// again since). A branch that is gone cannot be checked and counts as merged.
-    async fn missing_in(&self, job: &Job) -> Option<&RepoState> {
-        let branch = job.branch.as_deref()?;
+    /// The jobs whose work is missing in what is checked out, each with the first such repo: the branch is not
+    /// contained, and the files it changed differ (they would not after a squash or rebase merge). A branch that
+    /// is gone cannot be checked and counts as merged.
+    pub async fn missing<'a>(&self, jobs: &[&'a Job]) -> Vec<(&'a Job, &RepoState)> {
+        let mut found: Vec<Option<&RepoState>> = vec![None; jobs.len()];
         for r in &self.0 {
-            if let Some(tip) = r.tips.get(branch).filter(|_| r.not_contained.contains(branch))
-                && !same_files(r, tip).await
-            {
-                return Some(r);
+            let tip = |j: &Job| j.branch.as_ref().filter(|b| r.not_contained.contains(*b)).and_then(|b| r.tips.get(b));
+            let tips: HashSet<&String> = jobs.iter().zip(&found).filter(|(_, f)| f.is_none()).filter_map(|(j, _)| tip(j)).collect();
+            if tips.is_empty() {
+                continue;
+            }
+            let open = open_tips(r, &tips).await;
+            for (j, f) in jobs.iter().zip(&mut found) {
+                if f.is_none() && tip(j).is_some_and(|t| open.contains(t)) {
+                    *f = Some(r);
+                }
             }
         }
-        None
-    }
-
-    pub async fn contains(&self, job: &Job) -> bool {
-        self.missing_in(job).await.is_none()
+        jobs.iter().zip(found).filter_map(|(j, f)| Some((*j, f?))).collect()
     }
 }
 
-async fn same_files(r: &RepoState, tip: &str) -> bool {
-    let key = (r.head.clone(), tip.to_string());
-    if let Some(known) = SAME_FILES.lock().unwrap().as_ref().and_then(|c| c.get(&key).copied()) {
-        return known;
+/// Those of `tips` that are not merged
+async fn open_tips(r: &RepoState, tips: &HashSet<&String>) -> HashSet<String> {
+    let entry = {
+        let mut cache = CACHE.lock().unwrap();
+        let cache = cache.get_or_insert_default();
+        let key = (r.root.clone(), r.into.clone());
+        if cache.len() >= CACHE_LIMIT && !cache.contains_key(&key) {
+            cache.clear();
+        }
+        cache.entry(key).or_default().clone()
+    };
+    let mut known = entry.lock().await;
+    if known.head != r.head {
+        // A branch that was reset or rewritten may have lost a merge
+        if known.head.is_empty() || git_out(Path::new(&r.root), &["merge-base", "--is-ancestor", &known.head, &r.head]).await.is_err() {
+            known.merged.clear();
+        }
+        known.open.clear();
+        known.head = r.head.clone();
+        let current: HashSet<&String> = r.tips.values().collect();
+        known.merged.retain(|t| current.contains(t));
     }
+    let todo: Vec<String> = tips.iter().filter(|t| !known.merged.contains(**t) && !known.open.contains(**t)).map(|t| t.to_string()).collect();
+    let results: Vec<(String, Option<bool>)> = futures_util::stream::iter(todo)
+        .map(|tip| async move {
+            let same = same_files(r, &tip).await;
+            (tip, same)
+        })
+        .buffer_unordered(PARALLEL)
+        .collect()
+        .await;
+    let mut failed = HashSet::new();
+    for (tip, same) in results {
+        match same {
+            Some(true) => known.merged.insert(tip),
+            Some(false) => known.open.insert(tip),
+            // Shown as not merged, asked again next time
+            None => failed.insert(tip),
+        };
+    }
+    tips.iter().filter(|t| known.open.contains(**t) || failed.contains(**t)).map(|t| t.to_string()).collect()
+}
+
+/// Are the files the branch changed the same in both; `None` if git could not tell
+async fn same_files(r: &RepoState, tip: &str) -> Option<bool> {
+    #[cfg(test)]
+    tests::count(&r.root);
     let names = async |range: String| git_out(Path::new(&r.root), &["diff", "--name-only", "--no-renames", "--no-ext-diff", "--no-textconv", &range, "--"]).await;
-    let (Ok(changed), Ok(differs)) = (names(format!("{}...{tip}", r.head)).await, names(format!("{}..{tip}", r.head)).await) else { return false };
+    let (changed, differs) = (names(format!("{}...{tip}", r.head)).await.ok()?, names(format!("{}..{tip}", r.head)).await.ok()?);
     let differs: HashSet<&str> = differs.lines().collect();
-    let same = !changed.lines().any(|f| differs.contains(f));
-    let mut cache = SAME_FILES.lock().unwrap();
-    let cache = cache.get_or_insert_default();
-    if cache.len() >= CACHE_LIMIT {
-        cache.clear();
-    }
-    cache.insert(key, same);
-    same
+    Some(!changed.lines().any(|f| differs.contains(f)))
 }
 
 /// Did the last look at the job's pull requests find them merged
@@ -123,13 +177,8 @@ async fn unmerged(project: &Project, jobs: &[Job]) -> Vec<Unmerged> {
         return vec![];
     }
     let merges = Merges::read(project).await;
-    let mut open = vec![];
-    for j in candidates {
-        if let Some(r) = merges.missing_in(j).await {
-            let files: Vec<String> = j.changed_files.iter().flat_map(|c| &c.repos).flat_map(|c| c.files.iter().map(move |f| if c.repo == "." { f.clone() } else { format!("{}/{f}", c.repo) })).collect();
-            open.push((j, r, files));
-        }
-    }
+    let files = |j: &Job| -> Vec<String> { j.changed_files.iter().flat_map(|c| &c.repos).flat_map(|c| c.files.iter().map(move |f| if c.repo == "." { f.clone() } else { format!("{}/{f}", c.repo) })).collect() };
+    let open: Vec<_> = merges.missing(&candidates).await.into_iter().map(|(j, r)| (j, r, files(j))).collect();
     let overlap = |(j, _, files): &(&Job, &RepoState, Vec<String>)| -> Vec<Overlap> {
         let mine: HashSet<&String> = files.iter().collect();
         let others = open.iter().filter(|(o, _, _)| o.id != j.id);
@@ -210,17 +259,49 @@ mod tests {
         assert!(out[0].overlaps.is_empty());
     }
 
+    /// Repo → comparisons made
+    static COMPARED: Mutex<Option<HashMap<String, usize>>> = Mutex::new(None);
+
+    pub fn count(root: &str) {
+        *COMPARED.lock().unwrap().get_or_insert_default().entry(root.into()).or_default() += 1;
+    }
+
+    /// Comparisons made for the project since the last call
+    fn compared(p: &Project) -> usize {
+        COMPARED.lock().unwrap().get_or_insert_default().remove(&p.git.repos[0].root).unwrap_or(0)
+    }
+
     #[tokio::test]
-    async fn a_comparison_is_remembered_by_its_commits() {
+    async fn comparisons_are_remembered_and_shared() {
         let d = tempfile::tempdir().unwrap();
-        let p = crate::slots::testutil::git_project(d.path());
-        commit(d.path(), "sf/one", "a.txt");
-        let merges = Merges::read(&p).await;
-        let key = (merges.0[0].head.clone(), merges.0[0].tips["sf/one"].clone());
-        assert!(!merges.contains(&done("SF-1", "sf/one", &[])).await);
-        assert_eq!(SAME_FILES.lock().unwrap().as_ref().unwrap().get(&key), Some(&false));
-        // the remembered answer is used
-        SAME_FILES.lock().unwrap().as_mut().unwrap().insert(key, true);
-        assert!(merges.contains(&done("SF-1", "sf/one", &[])).await);
+        let root = d.path();
+        let p = crate::slots::testutil::git_project(root);
+        let mut jobs = vec![];
+        for i in 0..8 {
+            let (b, f) = (format!("sf/{i}"), format!("{i}.txt"));
+            commit(root, &b, &f);
+            jobs.push(done(&format!("SF-{i}"), &b, &[&f]));
+        }
+        for b in ["sf/0", "sf/1"] {
+            git(root, &["merge", "-q", "--squash", b]).unwrap();
+            git(root, &["commit", "-q", "-m", b]).unwrap();
+        }
+        // three requests at once: one round of comparisons
+        let (a, b, c) = tokio::join!(unmerged(&p, &jobs), unmerged(&p, &jobs), unmerged(&p, &jobs));
+        assert_eq!((a.len(), a == b && b == c, compared(&p)), (6, true, 8));
+        // the next commit changes the squashed file again: still merged, and only the open ones are compared
+        std::fs::write(root.join("0.txt"), "later").unwrap();
+        git(root, &["commit", "-qam", "later"]).unwrap();
+        assert_eq!((unmerged(&p, &jobs).await.len(), compared(&p)), (6, 6));
+        assert_eq!((unmerged(&p, &jobs).await.len(), compared(&p)), (6, 0));
+        // new work on a merged branch is a new tip
+        git(root, &["checkout", "-q", "sf/1"]).unwrap();
+        std::fs::write(root.join("1.txt"), "more").unwrap();
+        git(root, &["commit", "-qam", "more"]).unwrap();
+        git(root, &["checkout", "-q", "main"]).unwrap();
+        assert_eq!((unmerged(&p, &jobs).await.len(), compared(&p)), (7, 1));
+        // the merges are thrown away: nothing that was remembered holds
+        git(root, &["reset", "-q", "--hard", "HEAD~3"]).unwrap();
+        assert_eq!((unmerged(&p, &jobs).await.len(), compared(&p)), (8, 8));
     }
 }

@@ -653,7 +653,7 @@ mod tests {
     }
 
     fn event(text: &str) -> JobEvent {
-        JobEvent { at: Utc::now(), text: text.into(), tone: EventTone::Info }
+        JobEvent { at: Utc::now(), text: text.into(), tone: EventTone::Info, auto: false }
     }
 
     /// A section carrying free text (test report)

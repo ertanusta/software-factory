@@ -62,7 +62,7 @@ const columns = computed(() => props.stages.map((stage) => {
         </span>
         <p class="mt-1.5 text-xs font-medium" :class="c.tone === 'idle' ? 'text-muted-foreground' : SUB[c.tone]">{{ t(`jobs.stages.${c.stage}`) }}</p>
         <p class="text-[11px]" :class="SUB[c.tone]">
-          {{ c.running ? t('jobs.stageRunning', { n: c.running }) : c.action ? t('jobs.stageAction', { n: c.action }) : c.list.length ? (c.stage === 'done' ? t('jobs.stageCompleted') : t('jobs.stageWaiting')) : t('jobs.stageEmpty') }}
+          {{ c.running ? t('jobs.stageRunning', { n: c.running }) : c.action ? t('jobs.stageAction', { n: c.action }, c.action) : c.list.length ? (c.stage === 'done' ? t('jobs.stageCompleted') : t('jobs.stageWaiting')) : t('jobs.stageEmpty') }}
         </p>
         <div v-if="c.phases.length" class="mt-1 flex flex-wrap justify-center gap-0.5">
           <span v-for="p in c.phases" :key="p.phase" class="rounded bg-success/10 px-1 text-[10px] text-success">{{ t(`jobs.phases.${p.phase}`) }} {{ p.n }}</span>

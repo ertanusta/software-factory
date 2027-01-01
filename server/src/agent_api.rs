@@ -428,7 +428,7 @@ struct AskInput {
 async fn ask(State(s): State<AppState>, ctx: AgentCtx, Json(input): Json<AskInput>) -> ApiResult<Json<AgentJob>> {
     let project = s.store.get(&ctx.scope.project_id).await.ok_or_else(crate::jobs::routes::project_not_found)?;
     // In autonomous mode the answer is given in the same update, so the job never waits; it reaches the agent
-    // when its turn ends
+    // when its turn ends (`Job::answers_pending`)
     let (job, answered) = change(&s, &ctx, |j| {
         crate::jobs::rules::apply(j, Action::Ask(input.questions), &project.pipeline)?;
         if !crate::permissions::scope_current(&ctx.scope, j) {
@@ -439,7 +439,6 @@ async fn ask(State(s): State<AppState>, ctx: AgentCtx, Json(input): Json<AskInpu
     .await?;
     if !answered.is_empty() {
         crate::autonomous::note(&s, &ctx.scope.job_id, answered).await;
-        s.orch.answers_ready(&ctx.scope.job_id);
     }
     Ok(Json(job))
 }

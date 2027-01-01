@@ -27,13 +27,25 @@ pub struct Finished {
     offer: bool,
 }
 
-/// Jobs that agents developed and that are done since the documents were written
+/// Jobs that agents developed and that are done
+fn finished(jobs: &[Job]) -> impl Iterator<Item = &Job> {
+    jobs.iter().filter(|j| j.stage == Stage::Done && !j.by_hand && j.sessions.iter().any(|s| s.stage == Stage::Development))
+}
+
+/// Those the documents do not know: done since they were written, or not merged at that time
 fn finished_since<'a>(project: &Project, jobs: &'a [Job]) -> Vec<&'a Job> {
     let Some(at) = project.analysis.documented_at else { return vec![] };
-    jobs.iter()
-        .filter(|j| j.stage == Stage::Done && !j.by_hand && j.done_at.is_some_and(|d| d > at))
-        .filter(|j| j.sessions.iter().any(|s| s.stage == Stage::Development))
-        .collect()
+    finished(jobs).filter(|j| j.done_at.is_some_and(|d| d > at) || project.analysis.unmerged_jobs.contains(&j.id)).collect()
+}
+
+/// Finished jobs whose work is not in the project folder now (`Analysis::unmerged_jobs`)
+pub async fn unmerged_jobs(project: &Project, jobs: &[Job]) -> Vec<String> {
+    let all: Vec<&Job> = finished(jobs).collect();
+    if all.is_empty() {
+        return vec![];
+    }
+    let merges = crate::unmerged::Merges::read(project).await;
+    merges.missing(&all).await.into_iter().map(|(j, _)| j.id.clone()).collect()
 }
 
 async fn count(project: &Project, jobs: &[Job]) -> Finished {
@@ -43,13 +55,8 @@ async fn count(project: &Project, jobs: &[Job]) -> Finished {
         return out;
     }
     let merges = crate::unmerged::Merges::read(project).await;
-    for j in finished {
-        if merges.contains(j).await {
-            out.jobs += 1;
-        } else {
-            out.not_merged += 1;
-        }
-    }
+    out.not_merged = merges.missing(&finished).await.len();
+    out.jobs = finished.len() - out.not_merged;
     out.offer = out.jobs >= OFFER_AFTER;
     out
 }
@@ -94,7 +101,7 @@ pub async fn tick(state: &AppState) {
             continue;
         }
         tracing::info!(project = %p.id, "refreshing the project documents");
-        match crate::analysis::refresh(state.store.clone(), state.analysis.for_project(&p), p.id.clone()).await {
+        match crate::analysis::refresh(state.store.clone(), state.jobs.clone(), state.analysis.for_project(&p), p.id.clone()).await {
             Ok(_) => return,
             Err(e) => tracing::warn!(project = %p.id, "could not start the document refresh: {e:#}"),
         }
@@ -223,6 +230,48 @@ mod tests {
         assert!(p.analysis.workspace.is_none() && !p.analysis.workspace_applied);
         assert_eq!(counted(&h).await, Finished::default());
         assert_eq!(tick_and_wait(&h).await, 1, "nothing new to describe");
+    }
+
+    #[tokio::test]
+    async fn jobs_merged_after_a_refresh_still_count() {
+        let h = harness(true).await;
+        let root = std::path::PathBuf::from(project(&h).await.path);
+        git(&root, &["checkout", "-q", "-b", "late", "main"]).unwrap();
+        std::fs::write(root.join("late.txt"), "x").unwrap();
+        git(&root, &["add", "late.txt"]).unwrap();
+        git(&root, &["commit", "-q", "-m", "late"]).unwrap();
+        git(&root, &["checkout", "-q", "main"]).unwrap();
+        finish(&h, |j| j.branch = Some("late".into())).await;
+        for _ in 0..2 {
+            finish(&h, |_| {}).await;
+        }
+        assert_eq!(tick_and_wait(&h).await, 1);
+        assert_eq!(counted(&h).await, Finished { jobs: 0, not_merged: 1, offer: false });
+        git(&root, &["merge", "-q", "--no-ff", "-m", "m", "late"]).unwrap();
+        assert_eq!(counted(&h).await, Finished { jobs: 1, not_merged: 0, offer: false });
+        // the next refresh knows it
+        finish(&h, |_| {}).await;
+        assert_eq!(tick_and_wait(&h).await, 2);
+        assert_eq!(counted(&h).await, Finished::default());
+        assert!(project(&h).await.analysis.unmerged_jobs.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_restart_during_a_refresh_keeps_the_old_result() {
+        let h = harness(true).await;
+        let bin = h.state.data_dir.join("claude-analysis");
+        std::fs::write(&bin, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        h.state.store.update("p1", |p| p.analysis.stack = vec!["Rust".into()]).await.unwrap();
+        let before = project(&h).await.analysis;
+        for _ in 0..2 {
+            finish(&h, |_| {}).await;
+        }
+        tick(&h.state).await;
+        assert_eq!(project(&h).await.analysis.status, AnalysisStatus::Running);
+        // what the next server start reads
+        let p = crate::store::Store::load(&h.state.data_dir).await.unwrap().get("p1").await.unwrap();
+        assert_eq!(serde_json::to_value(&p.analysis).unwrap(), serde_json::to_value(&before).unwrap());
+        assert!(p.runs.last().unwrap().status == RunStatus::Failed && p.runs.last().unwrap().error.is_some());
     }
 
     #[tokio::test]
