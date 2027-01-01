@@ -1,0 +1,36 @@
+[package]
+name = "sf-server"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+default-run = "sf-server"
+
+[dependencies]
+anyhow = "1.0.105"
+axum = "0.8.9"
+base64 = "0.23.1"
+clap = { version = "4", features = ["derive", "env"] }
+chrono = { version = "0.4.45", features = ["serde"] }
+dirs = "7.0.0"
+futures-util = "0.3.34"
+ring = "0.17"
+reqwest = { version = "0.13", features = ["json", "query", "blocking"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.157"
+sysinfo = { version = "0.40", default-features = false, features = ["system", "disk"] }
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["full"] }
+tokio-stream = { version = "0.1.19", features = ["sync"] }
+tower-http = { version = "0.7.1", features = ["trace"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+uuid = { version = "1.29.3", features = ["v4", "serde"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.30", features = ["signal", "process"] }
+
+[dev-dependencies]
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
