@@ -194,7 +194,7 @@ fn timed_out(wait: &WaitStatus, hours: Option<u32>, now: DateTime<Utc>) -> Optio
 
 fn fail_input(report: String, failures: Vec<String>) -> GateInput {
     let failures: Vec<String> = failures.iter().take(MAX_FAILURES).map(|f| super::clip_failure(f)).collect();
-    GateInput { passed: false, report: super::clip_report(report), failures, feedback: vec![] }
+    GateInput { passed: false, report: super::clip_report(report), failures, untested: vec![], feedback: vec![] }
 }
 
 /// Does the rule target development/stop (only then does external text reach the agent)
@@ -257,7 +257,7 @@ pub fn decide(node: &ChainNode, wait: &WaitStatus, reading: &Reading, now: DateT
                 input.feedback = ordered;
                 input
             } else {
-                GateInput { passed: true, report: super::clip_report(report.clone()), failures: vec![], feedback: vec![] }
+                GateInput { passed: true, report: super::clip_report(report.clone()), failures: vec![], untested: vec![], feedback: vec![] }
             };
             return Decision::Fire { target: rule.target.clone(), value: value.clone(), fingerprint: fingerprint.clone(), input };
         }

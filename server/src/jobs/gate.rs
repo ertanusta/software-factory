@@ -14,6 +14,9 @@ pub struct GateInput {
     pub report: String,
     #[serde(default)]
     pub failures: Vec<String>,
+    /// Criteria that could not be tried with the available tools (Test only)
+    #[serde(default)]
+    pub untested: Vec<Untested>,
     /// Forwarded external notes (structured); filled only by the server, not read from the agent's body
     #[serde(skip)]
     pub feedback: Vec<crate::guardrails::model::FeedbackNote>,
@@ -32,7 +35,7 @@ pub fn validate(input: &GateInput) -> Result<(), String> {
     if input.passed && !input.failures.is_empty() {
         return Err(err_tr!("Geçen testte hata listesi boş olmalı", "A passing report must have no failures"));
     }
-    if !input.passed && input.failures.is_empty() {
+    if !input.passed && input.failures.is_empty() && input.untested.is_empty() {
         return Err(err_tr!("Kalan testte en az bir hata gerekli", "A failing report needs at least one failure"));
     }
     if input.failures.len() > MAX_FAILURES {
@@ -44,7 +47,21 @@ pub fn validate(input: &GateInput) -> Result<(), String> {
             "Each failure must be non-empty and at most {MAX_FAILURE_CHARS} characters"
         ));
     }
+    if input.untested.len() > MAX_FAILURES {
+        return Err(err_tr!("En fazla {MAX_FAILURES} denenmemiş madde bildirilebilir", "At most {MAX_FAILURES} untested items can be reported"));
+    }
+    if input.untested.iter().flat_map(|u| [&u.what, &u.why]).any(|t| t.trim().is_empty() || t.chars().count() > MAX_FAILURE_CHARS) {
+        return Err(err_tr!(
+            "Denenmemiş her maddede ne ve neden yazılı olmalı (en fazla {MAX_FAILURE_CHARS} karakter)",
+            "Each untested item needs `what` and `why`, at most {MAX_FAILURE_CHARS} characters each"
+        ));
+    }
     Ok(())
+}
+
+/// The last check of this round, if the test found nothing wrong but left something untried
+pub fn only_untested(job: &Job) -> Option<&CheckRun> {
+    job.checks.last().filter(|c| job.stage == Stage::Test && c.stage == Stage::Test && c.round == job.fix_rounds && c.passed && !c.untested.is_empty())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,9 +94,11 @@ fn push_check(job: &mut Job, input: GateInput, node: Option<&ChainNode>) -> Chec
         id: uuid::Uuid::new_v4().to_string(),
         stage: job.stage,
         round: job.fix_rounds,
-        passed: input.passed,
+        // Without a failure nothing is wrong, whichever way the agent reported the untried items
+        passed: input.passed || (input.failures.is_empty() && !input.untested.is_empty()),
         report: input.report,
         failures: input.failures,
+        untested: input.untested,
         at: chrono::Utc::now(),
         node: node.map(|n| n.id.clone()),
         node_name: node.map(|n| n.name.clone()),
@@ -138,7 +157,16 @@ pub fn fix_task(job: &Job, check: &CheckRun) -> Task {
             tr!("Test düzeltmesi (tur {k})", "Fix test failures (round {k})"),
         ),
     };
-    let plan = format!("{intro}\n\n{h_failures}\n{failures}\n{h_report}\n{report}{clipped}\n");
+    let (title, plan) = if check.passed {
+        // Nothing failed: the user wants proof for what the test could not try
+        let items: String = check.untested.iter().map(|u| format!("- {} (not tried because: {})\n", u.what.trim(), u.why.trim())).collect();
+        let plan = format!(
+            "The acceptance test (round {k}) found no failures but could not try the items below. Prove each one with an automated test in the code. If a test shows that an item does not hold, fix the code. Name the test for each item in the note.\n\n## Not tested\n{items}"
+        );
+        (tr!("Denenmemiş maddeler için test (tur {k})", "Tests for untested items (round {k})"), plan)
+    } else {
+        (title, format!("{intro}\n\n{h_failures}\n{failures}\n{h_report}\n{report}{clipped}\n"))
+    };
     Task {
         id: uuid::Uuid::new_v4().to_string(),
         key: next_task_key(job),
@@ -175,6 +203,7 @@ pub fn rework(job: &mut Job) {
     job.note.clear();
     let text = match chain_step(&check) {
         Some(name) => tr!("Zincir adımı '{name}' kaldı; düzeltme turu {k} geliştirmeye alındı", "Chain step '{name}' failed; fix round {k} sent to development"),
+        None if check.passed => tr!("Denenmemiş maddeler geliştirmeye alındı (düzeltme turu {k})", "Untested items sent to development (fix round {k})"),
         None => tr!("Test kaldı; düzeltme turu {k} geliştirmeye alındı", "Test failed; fix round {k} sent to development"),
     };
     job.push_event(text, EventTone::Warn);
@@ -197,7 +226,7 @@ mod tests {
             label: ScreenLabel::Unscreened,
             reason: None,
         };
-        let input = GateInput { passed: false, report: "r".into(), failures: vec!["f".into()], feedback: vec![note.clone()] };
+        let input = GateInput { passed: false, report: "r".into(), failures: vec!["f".into()], untested: vec![], feedback: vec![note.clone()] };
         let check = record(&mut job, input);
         assert_eq!(check.feedback, vec![note.clone()]);
         assert_eq!(job.checks.last().unwrap().feedback, vec![note]);
@@ -205,12 +234,28 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn untested_items_are_limited_and_optional() {
+        // a report from an older client has no such field, and neither has an old record
+        let old: GateInput = serde_json::from_str(r#"{"passed":true,"report":"ok"}"#).unwrap();
+        assert!(old.untested.is_empty() && validate(&old).is_ok());
+        let old: CheckRun = serde_json::from_str(r#"{"id":"c","stage":"test","round":0,"passed":true,"report":"ok","at":"2026-01-01T00:00:00Z"}"#).unwrap();
+        assert!(old.untested.is_empty());
+        let with = |n: usize, what: &str, why: &str| GateInput { passed: false, report: "r".into(), failures: vec![], untested: vec![Untested { what: what.into(), why: why.into() }; n], feedback: vec![] };
+        assert!(validate(&with(1, "a", "b")).is_ok(), "no failure is needed beside them");
+        assert!(validate(&with(0, "a", "b")).is_err());
+        assert!(validate(&with(MAX_FAILURES + 1, "a", "b")).is_err());
+        assert!(validate(&with(1, " ", "b")).is_err());
+        assert!(validate(&with(1, "a", "")).is_err());
+        assert!(validate(&with(1, "a", &"x".repeat(MAX_FAILURE_CHARS + 1))).is_err());
+    }
+
     fn tk(key: &str) -> Task {
         Task { id: key.into(), key: key.into(), title: key.into(), plan: String::new(), state: TaskState::Done, depends_on: vec![], commit: None, note: None, summary: None, fix: false, tainted: false }
     }
 
     fn failed(report: &str, failures: &[&str]) -> GateInput {
-        GateInput { passed: false, report: report.into(), failures: failures.iter().map(|s| s.to_string()).collect(), feedback: vec![] }
+        GateInput { passed: false, report: report.into(), failures: failures.iter().map(|s| s.to_string()).collect(), untested: vec![], feedback: vec![] }
     }
 
     #[test]
@@ -235,7 +280,7 @@ mod tests {
             at,
             node: None,
             node_name: None,
-            feedback: vec![FeedbackNote {
+            untested: vec![], feedback: vec![FeedbackNote {
                 id: "n".into(),
                 author: "bob".into(),
                 author_id: None,
@@ -288,15 +333,15 @@ mod tests {
     #[test]
     fn validate_rules() {
         assert!(validate(&failed("r", &[])).is_err());
-        assert!(validate(&GateInput { passed: true, report: "r".into(), failures: vec!["x".into()], feedback: vec![] }).is_err());
+        assert!(validate(&GateInput { passed: true, report: "r".into(), failures: vec!["x".into()], untested: vec![], feedback: vec![] }).is_err());
         let many: Vec<String> = (0..31).map(|i| format!("f{i}")).collect();
-        assert!(validate(&GateInput { passed: false, report: "r".into(), failures: many, feedback: vec![] }).is_err());
-        assert!(validate(&GateInput { passed: true, report: " ".into(), failures: vec![], feedback: vec![] }).is_err());
-        assert!(validate(&GateInput { passed: true, report: "x".repeat(MAX_REPORT_BYTES + 1), failures: vec![], feedback: vec![] }).is_err());
+        assert!(validate(&GateInput { passed: false, report: "r".into(), failures: many, untested: vec![], feedback: vec![] }).is_err());
+        assert!(validate(&GateInput { passed: true, report: " ".into(), failures: vec![], untested: vec![], feedback: vec![] }).is_err());
+        assert!(validate(&GateInput { passed: true, report: "x".repeat(MAX_REPORT_BYTES + 1), failures: vec![], untested: vec![], feedback: vec![] }).is_err());
         assert!(validate(&failed("r", &[""])).is_err());
         assert!(validate(&failed("r", &[&"x".repeat(MAX_FAILURE_CHARS + 1)])).is_err());
         assert!(validate(&failed("r", &["x"])).is_ok());
-        assert!(validate(&GateInput { passed: true, report: "ok".into(), failures: vec![], feedback: vec![] }).is_ok());
+        assert!(validate(&GateInput { passed: true, report: "ok".into(), failures: vec![], untested: vec![], feedback: vec![] }).is_ok());
     }
 
     #[test]

@@ -8,11 +8,17 @@ export function visibleStages(pipeline: Pick<PipelineSettings, 'testStageEnabled
   return ['backlog', 'analysis', 'planning', 'development', ...(test ? ['test' as const] : []), ...(chain ? ['chain' as const] : []), 'done']
 }
 
-/** The server's `Action::Rework` condition: in Test or Chain, pending (blocked/waiting/approval) and the last run of this round failed. */
+/** The last test of this round found no failures but left items untested: the user decides */
+export function untestedItems(job: Job): { what: string; why: string }[] {
+  const c = job.checks?.[job.checks.length - 1]
+  return job.stage === 'test' && job.state === 'approval' && c?.stage === 'test' && c.round === (job.fixRounds ?? 0) && c.passed ? c.untested ?? [] : []
+}
+
+/** The server's `Action::Rework` condition: in Test or Chain, pending (blocked/waiting/approval) and the last run of this round failed or left items untested. */
 export function canRework(job: Job): boolean {
   const c = job.checks?.[job.checks.length - 1]
   return (job.stage === 'test' || job.stage === 'chain') && ['blocked', 'waiting', 'approval'].includes(job.state)
-    && !!c && c.stage === job.stage && c.round === (job.fixRounds ?? 0) && !c.passed
+    && !!c && c.stage === job.stage && c.round === (job.fixRounds ?? 0) && (!c.passed || !!untestedItems(job).length)
 }
 
 /** Job stopped in the chain: "Retry" reruns the same node (`Unblock` on the server). */

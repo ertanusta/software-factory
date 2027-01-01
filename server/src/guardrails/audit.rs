@@ -893,7 +893,7 @@ mod tests {
             at: since,
             node: None,
             node_name: None,
-            feedback: vec![FeedbackNote {
+            untested: vec![], feedback: vec![FeedbackNote {
                 id: "n".into(),
                 author: "bob".into(),
                 author_id: None,

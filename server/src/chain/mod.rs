@@ -36,20 +36,20 @@ pub(crate) fn blocked(reason: String, events: Vec<String>) -> NodeOutput {
 
 /// Passed result
 pub(crate) fn passed(report: String, events: Vec<String>) -> NodeOutput {
-    NodeOutput { input: GateInput { passed: true, report: clip_report(report), failures: vec![], feedback: vec![] }, events, blocked: None, prs: vec![] }
+    NodeOutput { input: GateInput { passed: true, report: clip_report(report), failures: vec![], untested: vec![], feedback: vec![] }, events, blocked: None, prs: vec![] }
 }
 
 /// Failed result with a single failure item (report = error text)
 pub(crate) fn failed(reason: String, events: Vec<String>) -> NodeOutput {
     let reason = clip_failure(&reason);
-    NodeOutput { input: GateInput { passed: false, report: clip_report(reason.clone()), failures: vec![reason], feedback: vec![] }, events, blocked: None, prs: vec![] }
+    NodeOutput { input: GateInput { passed: false, report: clip_report(reason.clone()), failures: vec![reason], untested: vec![], feedback: vec![] }, events, blocked: None, prs: vec![] }
 }
 
 /// Builds a failed result, always clipping the report and failure items (so `gate::validate` limits are
 /// not exceeded).
 pub(crate) fn failed_with_report(report: String, failures: Vec<String>, events: Vec<String>) -> NodeOutput {
     let failures = failures.iter().take(crate::jobs::model::MAX_FAILURES).map(|f| clip_failure(f)).collect();
-    NodeOutput { input: GateInput { passed: false, report: clip_report(report), failures, feedback: vec![] }, events, blocked: None, prs: vec![] }
+    NodeOutput { input: GateInput { passed: false, report: clip_report(report), failures, untested: vec![], feedback: vec![] }, events, blocked: None, prs: vec![] }
 }
 
 /// Clips a failure item to `MAX_FAILURE_CHARS` characters (a placeholder if empty).

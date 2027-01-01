@@ -9,7 +9,7 @@ import { compactNumber, formatCost, relativeTime, sessionModelLabel } from '@/li
 import { byStage, byTask, totalTokens, type CostSum } from '@/lib/cost'
 import { jobsState, refreshSlots, upsertJob } from '@/stores/jobs'
 import { appState } from '@/stores/app'
-import { canRetryNode, canRework, visibleStages } from '@/lib/stages'
+import { canRetryNode, canRework, visibleStages, untestedItems } from '@/lib/stages'
 import { analysisQuestions, answerTab, defaultTab, needsAnswer } from '@/lib/questions'
 import { canBacklog, firstStage, isCard } from '@/lib/board'
 import { nodeName, runsWithoutAgent, stateLabel } from '@/lib/chain'
@@ -53,6 +53,7 @@ const showChain = computed(() => props.job.stage === 'chain' || chainChecks.valu
 const lastTest = computed(() => testChecks.value[testChecks.value.length - 1] ?? null)
 const lastChain = computed(() => chainChecks.value[chainChecks.value.length - 1] ?? null)
 /** Job that failed in test / a chain step and is waiting: the primary action is "Send to development" */
+const untested = computed(() => untestedItems(props.job))
 const testFailed = computed(() => canRework(props.job))
 const chainRetry = computed(() => canRetryNode(props.job))
 // Memory tab: when project memory is on and the job is done, or the job has a memory record
@@ -214,7 +215,8 @@ const taskTone = { todo: 'text-muted-foreground', active: 'animate-pulse text-pr
         </p>
         <Button v-if="needsAnswer(job)" size="sm" class="h-7 bg-warning px-2 text-xs text-white hover:bg-warning/90" @click="tab = answerTab(job)"><MessageCircleQuestion class="size-3.5" /> {{ t('jobs.answer') }}</Button>
         <Button v-else-if="job.guardrail" size="sm" class="h-7 bg-warning px-2 text-xs text-white hover:bg-warning/90" @click="tab = 'chat'"><ShieldAlert class="size-3.5" /> {{ t('jobs.guard.review') }}</Button>
-        <Button v-else-if="job.state === 'approval' && !job.splitProposal?.length" size="sm" class="h-7 px-2 text-xs" :disabled="busy" @click="approve"><Check class="size-3.5" /> {{ t('jobs.approve') }}</Button>
+        <Button v-else-if="untested.length && tab !== 'test'" size="sm" class="h-7 bg-warning px-2 text-xs text-white hover:bg-warning/90" @click="tab = 'test'">{{ t('jobs.test.untested', { n: untested.length }) }}</Button>
+        <Button v-else-if="job.state === 'approval' && !job.splitProposal?.length && !untested.length" size="sm" class="h-7 px-2 text-xs" :disabled="busy" @click="approve"><Check class="size-3.5" /> {{ t('jobs.approve') }}</Button>
         <template v-else-if="job.state === 'blocked' && testFailed">
           <Button size="sm" class="h-7 px-2 text-xs" :disabled="busy" @click="rework"><ArrowLeftRight class="size-3.5" /> {{ t('jobs.test.rework') }}</Button>
           <Button v-if="job.stage === 'chain'" variant="outline" size="sm" class="h-7 px-2 text-xs" :disabled="busy" @click="retry"><Play class="size-3.5" /> {{ t('jobs.chain.retry') }}</Button>
@@ -258,7 +260,7 @@ const taskTone = { todo: 'text-muted-foreground', active: 'animate-pulse text-pr
       <ChatPanel v-else-if="tab === 'chat'" :key="job.id" :job="job" />
       <BrowserPanel v-else-if="tab === 'browser'" :slot="slot" />
       <DiffPanel v-else-if="tab === 'diff' && job.branch" :key="job.id" :job="job" @sent="(live) => live && (tab = 'chat')" />
-      <TestReportPanel v-else-if="tab === 'test' && showTest" :job="job" :max-rounds="maxRounds" :busy="busy" @rework="rework" />
+      <TestReportPanel v-else-if="tab === 'test' && showTest" :job="job" :max-rounds="maxRounds" :busy="busy" @rework="rework" @approve="approve" @retest="resume" />
       <ChainPanel v-else-if="tab === 'chain' && showChain" :job="job" :chain="pipeline?.chain ?? []" :max-rounds="maxRounds" :busy="busy" :project-id="job.projectId" @rework="rework" @link-external="externalOpen = true" />
       <JobMemoryPanel v-else-if="tab === 'memory' && showMemory" :key="job.id" :job="job" :data="jobMemory" @reload="loadMemory" />
       <div v-else-if="tab === 'events'" class="h-full overflow-y-auto px-3 py-3 sm:px-4">
@@ -312,7 +314,7 @@ const taskTone = { todo: 'text-muted-foreground', active: 'animate-pulse text-pr
         </template>
       </div>
       <div v-else-if="tab === 'summary' && (job.spec || hasSummary(job))" class="h-full space-y-3 overflow-y-auto px-3 py-3 sm:px-4">
-        <JobSummaryCard v-if="hasSummary(job)" :job="job" />
+        <JobSummaryCard v-if="hasSummary(job) || untested.length" :job="job" />
         <MarkdownDoc v-if="job.spec" compact :source="job.spec" />
       </div>
       <div v-else class="grid h-full place-items-center p-6 text-center">

@@ -239,9 +239,14 @@ const TOOLS: &[Tool] = &[
         schema: || {
             obj(
                 json!({
-                    "passed": { "type": "boolean", "description": "True only if every acceptance criterion holds" },
-                    "report": { "type": "string", "description": "Markdown: one line per acceptance criterion with pass/fail and evidence" },
-                    "failures": { "type": "array", "items": { "type": "string" }, "description": "One self-contained item per problem: where, steps, expected, actual. Empty when passed." }
+                    "passed": { "type": "boolean", "description": "True if every criterion you could try holds" },
+                    "report": { "type": "string", "description": "Markdown: one line per acceptance criterion with pass/fail/not tested and evidence" },
+                    "failures": { "type": "array", "items": { "type": "string" }, "description": "One self-contained item per problem: where, steps, expected, actual. Empty when passed." },
+                    "untested": {
+                        "type": "array",
+                        "items": obj(json!({ "what": { "type": "string", "description": "The criterion, with its id" }, "why": { "type": "string", "description": "What is missing to try it" } }), &["what", "why"]),
+                        "description": "Criteria you could not try with your tools. Neither a failure nor a pass; the user decides about them."
+                    }
                 }),
                 &["passed", "report", "failures"],
             )
@@ -464,7 +469,9 @@ pub fn call(c: &Client, stage: Stage, extra: Extra, name: &str, args: &Value) ->
             let last = v["checks"].as_array().and_then(|a| a.last());
             let passed = last.and_then(|c| c["passed"].as_bool()).unwrap_or(false);
             let n = last.and_then(|c| c["failures"].as_array()).map_or(0, Vec::len);
-            Ok(if passed { "recorded: passed".into() } else { format!("recorded: failed ({n})") })
+            let untested = last.and_then(|c| c["untested"].as_array()).map_or(0, Vec::len);
+            let left = if untested > 0 { format!(", {untested} not tested") } else { String::new() };
+            Ok(if passed { format!("recorded: passed{left}") } else { format!("recorded: failed ({n}){left}") })
         }
         "memory_search" => {
             // Local models (at most 10 s) + Haiku screen (at most 45 s)

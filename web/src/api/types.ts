@@ -741,6 +741,8 @@ export interface CheckRun {
   passed: boolean
   report: string
   failures: string[]
+  /** What the test could not try (absent: nothing) */
+  untested?: { what: string; why: string }[]
   at: string
   /** Id of the chain node (Chain only) */
   node?: string | null

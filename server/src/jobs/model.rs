@@ -518,6 +518,14 @@ pub struct WaitStatus {
     pub left: bool,
 }
 
+/// Something the acceptance test could not try with its tools
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Untested {
+    pub what: String,
+    pub why: String,
+}
+
 /// Result of a single run of a gate stage (e.g. Test)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -530,6 +538,10 @@ pub struct CheckRun {
     pub report: String,
     #[serde(default)]
     pub failures: Vec<String>,
+    /// What the test agent could not try (Test only). Without failures the check counts as passed, but the
+    /// user decides what to do about these.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub untested: Vec<Untested>,
     pub at: DateTime<Utc>,
     /// Id of the chain node (Chain only)
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1212,7 +1224,7 @@ mod tests {
     fn legacy_job_json_loads() {
         let mut j = Job::new("p1", "SF-1".into());
         j.tasks.push(Task { id: "t".into(), key: "SF-1-1".into(), title: "t".into(), plan: String::new(), state: TaskState::Todo, depends_on: vec![], commit: None, note: None, summary: None, fix: false, tainted: false });
-        j.checks.push(CheckRun { id: "c".into(), stage: Stage::Test, round: 0, passed: true, report: String::new(), failures: vec![], at: Utc::now(), node: None, node_name: None, feedback: vec![] });
+        j.checks.push(CheckRun { id: "c".into(), stage: Stage::Test, round: 0, passed: true, report: String::new(), failures: vec![], at: Utc::now(), node: None, node_name: None, untested: vec![], feedback: vec![] });
         let mut v = serde_json::to_value(&j).unwrap();
         let o = v.as_object_mut().unwrap();
         for k in ["taint", "feedbackRounds", "quarantine", "guardrail", "screenCache"] {

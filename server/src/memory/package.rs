@@ -337,6 +337,12 @@ fn check_block(c: &CheckRun, title: String) -> String {
             b.push_str(&format!("- {}\n", f.trim()));
         }
     }
+    if !c.untested.is_empty() {
+        b.push_str("Not tested:\n");
+        for u in &c.untested {
+            b.push_str(&format!("- {} ({})\n", u.what.trim(), u.why.trim()));
+        }
+    }
     b
 }
 
@@ -379,6 +385,7 @@ fn history(j: &Job) -> Vec<(chrono::DateTime<chrono::Utc>, String)> {
         let result = if c.passed { "passed" } else { "failed" };
         let line = match c.stage {
             Stage::Chain => format!("Chain step {} {result}", c.node_name.as_deref().or(c.node.as_deref()).unwrap_or("step")),
+            Stage::Test if !c.untested.is_empty() => format!("Test check (round {}) {result}, {} not tested", c.round, c.untested.len()),
             Stage::Test => format!("Test check (round {}) {result}", c.round),
             other => format!("{} check {result}", stage_name(other)),
         };
@@ -547,12 +554,23 @@ mod tests {
             at: Utc::now(),
             node: Some("w".into()),
             node_name: Some("Wait review".into()),
-            feedback: vec![],
+            untested: vec![], feedback: vec![],
         }
     }
 
     fn fb(text: &str, trust: Trust, label: ScreenLabel) -> FeedbackNote {
         FeedbackNote { id: text.into(), author: "a".into(), author_id: None, trust, text: text.into(), body: String::new(), at: None, label, reason: None }
+    }
+
+    #[test]
+    fn untested_items_reach_the_package() {
+        let mut c = check(Stage::Test, "20 passed", &[]);
+        c.passed = true;
+        c.untested = vec![crate::jobs::model::Untested { what: "AC-3 Escape".into(), why: "no key tool".into() }];
+        assert!(check_block(&c, "Round 0".into()).contains("Not tested:\n- AC-3 Escape (no key tool)"));
+        let mut j = Job::new("p1", "SF-1".into());
+        j.checks.push(c);
+        assert!(history(&j).iter().any(|(_, l)| l == "Test check (round 0) passed, 1 not tested"));
     }
 
     #[test]

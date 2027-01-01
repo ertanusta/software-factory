@@ -165,11 +165,12 @@ const TEST_UI_BROWSER: &str = "\
 ";
 
 const TEST_UI_NONE: &str = "\
-5. UI: browser tools are not available in this session. Test the API only and state in the report that the UI was not tested.
+5. UI: browser tools are not available in this session. Test the API only. If the spec has a user interface part, put it into `untested` as one single entry, not one per criterion.
 ";
 
 const TEST_TAIL: &str = "\
-6. Finish with exactly one `test_report`: `passed` only if every acceptance criterion holds. Each item in `failures` must be self-contained (where, steps, expected, actual): a developer fixes them from this list alone, without your context. In `report`, use the ids of the spec if it has them, and mark what you could not try as \"not tested\" with the reason; never report a guess as passed.
+6. Finish with exactly one `test_report`: `passed` only if every acceptance criterion you could try holds. Each item in `failures` must be self-contained (where, steps, expected, actual): a developer fixes them from this list alone, without your context. In `report`, use the ids of the spec if it has them, and never report a guess as passed.
+   A criterion you cannot try with the available tools (a key press, a forced server error, exact timing) goes into `untested` with what it is and why. It is not a failure and no reason for `block`. Before that, look for an automated test in the project that covers it: if there is one and it passes, the criterion counts as tried; name the test in `report`.
 7. If the environment is broken (no start command, a service is missing, the app cannot be reached for reasons outside the code), call `block` with the reason instead of a failed report. Use `ask` only when acceptance criteria contradict each other.
 ";
 
@@ -653,7 +654,7 @@ mod tests {
             at: chrono::Utc::now(),
             node: None,
             node_name: None,
-            feedback: vec![],
+            untested: vec![], feedback: vec![],
         }
     }
 
@@ -661,7 +662,7 @@ mod tests {
     fn test_prompt_has_tools_and_no_editing() {
         let p = project("/tmp/x");
         let s = test_system_prompt(&p, Language::En, false);
-        for needle in ["`http`", "`app`", "`test_report`", "not tested", "`block`", "`ask`"] {
+        for needle in ["`http`", "`app`", "`test_report`", "`untested`", "`block`", "`ask`"] {
             assert!(s.contains(needle), "{needle}: {s}");
         }
         assert!(!s.contains("mcp__playwright__browser_"));

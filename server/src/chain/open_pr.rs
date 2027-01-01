@@ -283,7 +283,11 @@ pub fn pr_body(job: &Job) -> String {
         .iter()
         .rev()
         .find(|c| c.stage == Stage::Test && c.passed)
-        .map(|c| clip_chars(&c.report, 1500))
+        .map(|c| {
+            let untested: String = c.untested.iter().map(|u| format!("- {} ({})\n", u.what.trim(), u.why.trim())).collect();
+            let untested = if untested.is_empty() { untested } else { format!("\n\n{}\n{}", tr!("**Denenmedi**", "**Not tested**"), clip_chars(&untested, 1500)) };
+            format!("{}{untested}", clip_chars(&c.report, 1500))
+        })
         .unwrap_or_else(|| tr!("Test aşaması çalışmadı", "The test stage did not run"));
     let key = &job.key;
     let body = format!(
@@ -594,7 +598,7 @@ mod tests {
             at: chrono::Utc::now(),
             node: None,
             node_name: None,
-            feedback: vec![],
+            untested: vec![], feedback: vec![],
         });
         // The language is process-wide (cannot be changed in parallel tests): the active language's heading is
         // expected

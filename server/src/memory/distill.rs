@@ -865,7 +865,7 @@ mod tests {
     #[tokio::test]
     async fn source_tainted_from_taint_feedback_or_legacy_block() {
         use crate::jobs::model::{CheckRun, Stage};
-        let mk = |report: &str, feedback: Vec<crate::guardrails::model::FeedbackNote>| CheckRun { id: "c".into(), stage: Stage::Chain, round: 0, passed: false, report: report.into(), failures: vec![], at: Utc::now(), node: Some("w".into()), node_name: None, feedback };
+        let mk = |report: &str, feedback: Vec<crate::guardrails::model::FeedbackNote>| CheckRun { id: "c".into(), stage: Stage::Chain, round: 0, passed: false, report: report.into(), failures: vec![], at: Utc::now(), node: Some("w".into()), node_name: None, untested: vec![], feedback };
         let note = crate::guardrails::model::FeedbackNote { id: "i".into(), author: "a".into(), author_id: None, trust: crate::integrations::pr::Trust::Trusted, text: "a: x".into(), body: String::new(), at: None, label: crate::guardrails::model::ScreenLabel::Ok, reason: None };
         type Mutate<'a> = Box<dyn Fn(&mut Job) + 'a>;
         let cases: Vec<(&str, Mutate, bool)> = vec![

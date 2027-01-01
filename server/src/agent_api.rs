@@ -820,7 +820,7 @@ async fn node_result(State(s): State<AppState>, ctx: AgentCtx, Json(input): Json
     if !is_prompt {
         return Err(not_running());
     }
-    let mut gate = crate::jobs::gate::GateInput { passed: input.passed, report: input.summary, failures: input.failures, feedback: vec![] };
+    let mut gate = crate::jobs::gate::GateInput { passed: input.passed, report: input.summary, failures: input.failures, untested: vec![], feedback: vec![] };
     if gate.passed {
         let slot = ctx.scope.slot.clone().or(job.slot.clone()).ok_or_else(|| ApiError::conflict(agent_text!("Bu işin slotu yok", "This job has no slot")))?;
         let mut problems = vec![];
@@ -1060,6 +1060,27 @@ pub(crate) mod tests {
         assert_eq!(v["stage"], "development");
         assert_eq!(v["fixRounds"], 1);
         assert_eq!(v["checks"][0]["passed"], false);
+    }
+
+    #[tokio::test]
+    async fn untested_items_wait_and_the_test_can_run_again() {
+        let (app, s, _d) = test_app().await;
+        s.store.update("p1", |p| p.pipeline = PipelineSettings { test_stage_enabled: true, test_to_done: Transition::Auto, ..Default::default() }).await.unwrap();
+        let (id, t) = setup(&s, |j| {
+            j.stage = Stage::Test;
+            j.state = JobState::Running;
+            j.tasks = vec![task("SF-1-1", TaskState::Done, &[])];
+        })
+        .await;
+        let body = json!({ "passed": false, "report": "r", "failures": [], "untested": [{ "what": "AC-3", "why": "no key tool" }] });
+        let (st, v) = agent(&app, &t, "POST", "/api/agent/test-report", Some(body)).await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+        assert_eq!((v["stage"].as_str(), v["state"].as_str()), (Some("test"), Some("approval")));
+        assert_eq!((&v["checks"][0]["passed"], &v["checks"][0]["untested"][0]["what"]), (&json!(true), &json!("AC-3")));
+        let (st, v) = crate::jobs::routes::tests::call(&app, "POST", &format!("/api/projects/p1/jobs/{id}/start"), None).await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+        assert_ne!(s.jobs.get("p1", &id).await.unwrap().state, JobState::Approval);
+        assert_eq!(s.jobs.get("p1", &id).await.unwrap().stage, Stage::Test);
     }
 
     #[tokio::test]

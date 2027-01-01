@@ -28,6 +28,8 @@ pub enum Action {
     GateReport(crate::jobs::gate::GateInput),
     /// The user starts the fix round after a failed test / chain step
     Rework,
+    /// Run the acceptance test again after a report with untested items
+    Retest,
     /// The user's notes on the diff: a new task, and back to development
     ReviewNotes { count: usize, plan: String },
     /// Result of a chain node (Prompt agent or Script/Merge executor)
@@ -343,8 +345,19 @@ pub fn apply(job: &mut Job, action: Action, pipeline: &PipelineSettings) -> Resu
                     "Cannot approve before the test passes; move the job to Done to accept it anyway"
                 )));
             }
+            if gate::only_untested(job).is_some() {
+                job.note.clear();
+            }
             job.split_proposal = None;
             leave_stage(job, pipeline);
+        }
+        Action::Retest => {
+            if job.state != S::Approval || gate::only_untested(job).is_none() {
+                return Err(RuleError::Conflict(err_tr!("Yeniden denenecek bir test yok", "There is no test to run again")));
+            }
+            job.state = S::Waiting;
+            job.note.clear();
+            job.push_event(tr!("Test yeniden çalıştırılacak", "The test will run again"), EventTone::Info);
         }
         Action::Ask(mut qs) => {
             if job.state != S::Running {
@@ -540,6 +553,14 @@ pub fn apply(job: &mut Job, action: Action, pipeline: &PipelineSettings) -> Resu
             gate::validate(&input).map_err(RuleError::Invalid)?;
             let check = gate::record(job, input);
             job.phase = None;
+            if check.passed && !check.untested.is_empty() {
+                // Whether that is good enough is the user's decision, also with an automatic transition
+                let n = check.untested.len();
+                job.state = S::Approval;
+                job.note = tr!("Testte hata yok, {n} madde denenemedi", "No test failures, {n} not tested");
+                job.push_event(job.note.clone(), EventTone::Warn);
+                return Ok(());
+            }
             if check.passed {
                 job.push_event(tr!("Test geçti", "Test passed"), EventTone::Ok);
                 let next = pipeline.next_stage(job.stage).expect("Done follows Test");
@@ -568,7 +589,7 @@ pub fn apply(job: &mut Job, action: Action, pipeline: &PipelineSettings) -> Resu
         }
         Action::Rework => {
             // only a failed report from this round (an old round's report does not open a new round)
-            let failed = job.checks.last().is_some_and(|c| c.stage == job.stage && c.round == job.fix_rounds && !c.passed);
+            let failed = job.checks.last().is_some_and(|c| c.stage == job.stage && c.round == job.fix_rounds && !c.passed) || gate::only_untested(job).is_some();
             if !matches!(job.stage, Stage::Test | Stage::Chain) || !matches!(job.state, S::Blocked | S::Waiting | S::Approval) || !failed {
                 return Err(RuleError::Conflict(err_tr!(
                     "Yalnızca kalan ve bekleyen bir test ya da zincir adımı geliştirmeye alınabilir",
@@ -880,11 +901,11 @@ mod tests {
     }
 
     fn fail_input() -> crate::jobs::gate::GateInput {
-        crate::jobs::gate::GateInput { passed: false, report: "login broken".into(), failures: vec!["POST /login returns 500".into()], feedback: vec![] }
+        crate::jobs::gate::GateInput { passed: false, report: "login broken".into(), failures: vec!["POST /login returns 500".into()], untested: vec![], feedback: vec![] }
     }
 
     fn pass_input() -> crate::jobs::gate::GateInput {
-        crate::jobs::gate::GateInput { passed: true, report: "ok".into(), failures: vec![], feedback: vec![] }
+        crate::jobs::gate::GateInput { passed: true, report: "ok".into(), failures: vec![], untested: vec![], feedback: vec![] }
     }
 
     fn testing() -> Job {
@@ -923,6 +944,52 @@ mod tests {
         assert_eq!((j.stage, j.state), (Stage::Test, JobState::Approval));
         apply(&mut j, Action::Approve, &p).unwrap();
         assert_eq!((j.stage, j.state), (Stage::Done, JobState::Done));
+    }
+
+    fn untested_input(passed: bool) -> crate::jobs::gate::GateInput {
+        let untested = vec![Untested { what: "AC-7 Escape closes the dialog".into(), why: "no key tool".into() }];
+        crate::jobs::gate::GateInput { passed, report: "20 passed".into(), failures: vec![], untested, feedback: vec![] }
+    }
+
+    #[test]
+    fn untested_items_wait_for_the_user() {
+        // automatic transition, and whichever way the agent sets `passed`
+        for passed in [true, false] {
+            let mut j = testing();
+            apply(&mut j, Action::GateReport(untested_input(passed)), &auto_test()).unwrap();
+            assert_eq!((j.stage, j.state, j.fix_rounds), (Stage::Test, JobState::Approval, 0));
+            assert!(j.note.contains('1') && j.checks[0].passed && j.checks[0].untested.len() == 1);
+            // approved: goes on as a passed test
+            let mut a = j.clone();
+            apply(&mut a, Action::Approve, &auto_test()).unwrap();
+            assert_eq!((a.stage, a.state, a.fix_rounds, a.note.as_str()), (Stage::Done, JobState::Done, 0, ""));
+            // tested again: same round
+            let mut r = j.clone();
+            apply(&mut r, Action::Retest, &auto_test()).unwrap();
+            assert_eq!((r.stage, r.state, r.fix_rounds, r.tasks.len()), (Stage::Test, JobState::Waiting, 0, 1));
+            // sent to development: one task, one round
+            apply(&mut j, Action::Rework, &auto_test()).unwrap();
+            assert_eq!((j.stage, j.state, j.fix_rounds, j.tasks.len()), (Stage::Development, JobState::Waiting, 1, 2));
+            let plan = &j.tasks[1].plan;
+            assert!(plan.contains("AC-7 Escape closes the dialog") && plan.contains("no key tool") && plan.contains("automated test") && !plan.contains("## Failures"), "{plan}");
+        }
+        // not after a plain pass, or from another state
+        let mut j = testing();
+        apply(&mut j, Action::GateReport(pass_input()), &PipelineSettings { test_to_done: Transition::Manual, ..auto_test() }).unwrap();
+        assert!(matches!(apply(&mut j, Action::Retest, &auto_test()), Err(RuleError::Conflict(_))));
+        assert!(matches!(apply(&mut j, Action::Rework, &auto_test()), Err(RuleError::Conflict(_))));
+        assert!(matches!(apply(&mut testing(), Action::Retest, &auto_test()), Err(RuleError::Conflict(_))));
+    }
+
+    #[test]
+    fn untested_items_beside_failures_are_no_fix_work() {
+        let mut j = testing();
+        let input = crate::jobs::gate::GateInput { untested: untested_input(false).untested, ..fail_input() };
+        apply(&mut j, Action::GateReport(input), &auto_test()).unwrap();
+        assert_eq!((j.stage, j.fix_rounds), (Stage::Development, 1));
+        let plan = &j.tasks.last().unwrap().plan;
+        assert!(plan.contains("POST /login returns 500") && !plan.contains("AC-7"), "{plan}");
+        assert_eq!(j.checks[0].untested.len(), 1);
     }
 
     #[test]
@@ -1023,7 +1090,7 @@ mod tests {
     #[test]
     fn invalid_report_is_rejected() {
         let mut j = testing();
-        let bad = crate::jobs::gate::GateInput { passed: false, report: "r".into(), failures: vec![], feedback: vec![] };
+        let bad = crate::jobs::gate::GateInput { passed: false, report: "r".into(), failures: vec![], untested: vec![], feedback: vec![] };
         assert!(matches!(apply(&mut j, Action::GateReport(bad), &auto_test()), Err(RuleError::Invalid(_))));
         assert!(j.checks.is_empty());
     }
@@ -1463,7 +1530,7 @@ mod tests {
         assert!(matches!(apply(&mut j, node_result("zzz", true), &p), Err(RuleError::Conflict(_))));
         assert!(j.checks.is_empty());
         let mut j = in_chain("a");
-        let bad = crate::jobs::gate::GateInput { passed: false, report: "r".into(), failures: vec![], feedback: vec![] };
+        let bad = crate::jobs::gate::GateInput { passed: false, report: "r".into(), failures: vec![], untested: vec![], feedback: vec![] };
         assert!(matches!(apply(&mut j, Action::NodeResult { node: "a".into(), input: bad }, &p), Err(RuleError::Invalid(_))));
         assert!(j.checks.is_empty());
     }
@@ -1605,7 +1672,7 @@ mod tests {
     fn wait_to_development_reworks_and_consumes() {
         let p = pr_chain();
         let mut j = at_wait();
-        let input = crate::jobs::gate::GateInput { passed: false, report: "PR state: changes_requested".into(), failures: vec!["api #7 · ayse (src/a.rs:3): rename foo".into()], feedback: vec![] };
+        let input = crate::jobs::gate::GateInput { passed: false, report: "PR state: changes_requested".into(), failures: vec!["api #7 · ayse (src/a.rs:3): rename foo".into()], untested: vec![], feedback: vec![] };
         apply(&mut j, wait_result("w", chain::Target::Development, "changes_requested", "fp2", input.clone()), &p).unwrap();
         assert_eq!((j.stage, j.state), (Stage::Development, JobState::Waiting));
         assert_eq!(j.fix_rounds, 1);
@@ -1631,7 +1698,7 @@ mod tests {
         let run = |sent: &str| {
             let mut j = at_wait();
             j.quarantine = vec![entry.clone()];
-            let input = crate::jobs::gate::GateInput { passed: false, report: "PR state: changes_requested".into(), failures: vec!["x".into()], feedback: vec![note(sent)] };
+            let input = crate::jobs::gate::GateInput { passed: false, report: "PR state: changes_requested".into(), failures: vec!["x".into()], untested: vec![], feedback: vec![note(sent)] };
             apply(&mut j, wait_result("w", chain::Target::Development, "changes_requested", "fp", input), &pr_chain()).unwrap();
             j
         };
@@ -1950,8 +2017,8 @@ mod tests {
         // unchecked tainted task: taint dated from the last check with notes, with the "rebuilt" mark
         let fb_at = chrono::Utc::now() - chrono::Duration::hours(2);
         j.audited_tasks = 0;
-        j.checks.push(CheckRun { id: "c1".into(), stage: Stage::Chain, round: 0, passed: false, report: "r".into(), failures: vec!["f".into()], at: fb_at, node: Some("w".into()), node_name: None, feedback: vec![note("n1")] });
-        j.checks.push(CheckRun { id: "c2".into(), stage: Stage::Chain, round: 1, passed: true, report: "r".into(), failures: vec![], at: chrono::Utc::now(), node: Some("pr".into()), node_name: None, feedback: vec![] });
+        j.checks.push(CheckRun { id: "c1".into(), stage: Stage::Chain, round: 0, passed: false, report: "r".into(), failures: vec!["f".into()], at: fb_at, node: Some("w".into()), node_name: None, untested: vec![], feedback: vec![note("n1")] });
+        j.checks.push(CheckRun { id: "c2".into(), stage: Stage::Chain, round: 1, passed: true, report: "r".into(), failures: vec![], at: chrono::Utc::now(), node: Some("pr".into()), node_name: None, untested: vec![], feedback: vec![] });
         apply(&mut j, Action::Move(Stage::Development), &p).unwrap();
         let t = j.taint.as_ref().unwrap();
         assert_eq!((t.since, t.wait_node.as_str(), t.reestablished), (fb_at, "w", true));

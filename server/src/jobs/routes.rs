@@ -599,6 +599,8 @@ async fn start(State(s): State<AppState>, UrlPath((id, job_id)): UrlPath<(String
         _ if job.stage == Stage::Backlog => apply_action(&s, &id, &job_id, Action::LeaveBacklog).await?,
         JobState::Blocked | JobState::Failed => apply_action(&s, &id, &job_id, Action::Unblock).await?,
         JobState::Waiting => job,
+        // Test again after a report with untested items
+        JobState::Approval if crate::jobs::gate::only_untested(&job).is_some() => apply_action(&s, &id, &job_id, Action::Retest).await?,
         _ => return Err(ApiError::conflict(tr!("İş bekleyen veya durmuş değil", "The job is neither waiting nor blocked"))),
     };
     s.orch.kick(&id);
@@ -917,7 +919,7 @@ pub(crate) mod tests {
                 j.state = JobState::Blocked;
                 j.tasks = vec![Task { id: "a".into(), key: "SF-1-1".into(), title: "a".into(), plan: String::new(), state: TaskState::Done, depends_on: vec![], commit: None, note: None, summary: None, fix: false, tainted: false }];
                 if with_check {
-                    crate::jobs::gate::record(j, crate::jobs::gate::GateInput { passed: false, report: "r".into(), failures: vec!["x".into()], feedback: vec![] });
+                    crate::jobs::gate::record(j, crate::jobs::gate::GateInput { passed: false, report: "r".into(), failures: vec!["x".into()], untested: vec![], feedback: vec![] });
                 }
             })
             .await
