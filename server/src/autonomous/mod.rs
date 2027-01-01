@@ -33,13 +33,17 @@ pub fn covers(project: &Project, job: &Job) -> bool {
     let round = match &job.taint {
         Some(t) => t.trusted_only && !t.reestablished,
         None => !crate::guardrails::job_tainted(job),
-    };
+    } && !crate::guardrails::holds_unverified_text(job);
     project.pipeline.autonomous && matches!(job.stage, Stage::Development | Stage::Test | Stage::Chain) && !job.is_imported() && round
 }
 
 /// Files that steer builds, git or the agents themselves: an edit is shown to the user. `rel` is relative to
-/// the slot.
+/// the slot. File systems differ in which other letters they take for the same (`ſ` and `s`), so a name that is
+/// not plain ASCII counts as one of them.
 pub fn is_steering_file(rel: &str) -> bool {
+    if !rel.is_ascii() {
+        return true;
+    }
     let l = rel.to_ascii_lowercase();
     crate::guardrails::paths::is_control_file(&l) || l.split('/').any(|c| matches!(c, ".git" | ".claude" | ".mcp.json" | ".gitmodules" | ".gitattributes" | ".husky"))
 }
@@ -53,29 +57,37 @@ pub struct Request<'a> {
     pub slot: Option<&'a str>,
 }
 
+/// An approval given without the user
+pub enum Approval {
+    /// The edit as it was asked for
+    Edit,
+    /// The command to run in place of the one asked for: the same, but in a known folder
+    Command(String),
+}
+
 /// Is the request approved without the user. Reads the setting and the job anew: both may have changed since
 /// the request came in.
-pub async fn approves(s: &AppState, scope: &crate::agent_api::TokenScope, req: &Request<'_>) -> bool {
-    let (Some(project), Some(job)) = (s.store.get(&scope.project_id).await, s.jobs.get(&scope.project_id, &scope.job_id).await) else { return false };
+pub async fn approves(s: &AppState, scope: &crate::agent_api::TokenScope, req: &Request<'_>) -> Option<Approval> {
+    let (project, job) = (s.store.get(&scope.project_id).await?, s.jobs.get(&scope.project_id, &scope.job_id).await?);
     if !covers(&project, &job) || !crate::permissions::scope_current(scope, &job) {
-        return false;
+        return None;
     }
-    let Some(dir) = req.slot.and_then(|n| std::fs::canonicalize(project.slots.slot_path(&project, n)).ok()) else { return false };
+    let dir = std::fs::canonicalize(project.slots.slot_path(&project, req.slot?)).ok()?;
     if let Some(path) = req.edit {
-        return path.strip_prefix(&dir).is_ok_and(|rel| !is_steering_file(&rel.to_string_lossy()));
+        return path.strip_prefix(&dir).is_ok_and(|rel| !is_steering_file(&rel.to_string_lossy())).then_some(Approval::Edit);
     }
     // Other tools (fetching pages, MCP servers) are not understood here
     if req.tool != "Bash" || req.input.get("dangerouslyDisableSandbox").is_some_and(|v| v != &Value::Bool(false)) {
-        return false;
+        return None;
     }
-    let Some(cmd) = req.input.get("command").and_then(Value::as_str) else { return false };
+    let cmd = req.input.get("command").and_then(Value::as_str)?;
     let repos = if cmd.contains("git") { repos(&project, req.slot.unwrap_or_default()).await } else { vec![] };
-    let slot = command::Slot { dir, push_branch: job.branch.clone().filter(|_| !crate::guardrails::job_tainted(&job)), commands: project.slots.agent_command_list().into_iter().map(str::to_string).collect(), repos };
+    let slot = command::Slot { dir, push_branch: job.branch.clone().filter(|_| !crate::guardrails::job_tainted(&job)), repos };
     match command::check(cmd, &slot) {
-        Ok(()) => true,
+        Ok(run) => Some(Approval::Command(run)),
         Err(why) => {
             tracing::info!(job = %job.key, "autonomous mode leaves a command to the user: {why}");
-            false
+            None
         }
     }
 }
@@ -220,6 +232,59 @@ mod tests {
         j.taint = None;
         j.imported = true;
         assert!(!covers(&p, &j), "text from an external item");
+    }
+
+    /// Text from an unverified author stays in the task plans when the round is over
+    #[tokio::test]
+    async fn unverified_text_keeps_the_job_with_the_user() {
+        use crate::guardrails::end_tainted_round;
+        let (_app, s, _d) = test_app().await;
+        let p = project(&s, true).await;
+        let job = |t: Option<Taint>| {
+            let mut j = Job::new("p1", "SF-1".into());
+            (j.stage, j.taint) = (Stage::Development, t);
+            j
+        };
+        for (t, checked, yes) in [
+            (taint(true, false), false, true),
+            (taint(true, false), true, true),
+            (taint(false, false), false, false),
+            (taint(false, false), true, true),
+            (taint(true, true), false, false),
+            (taint(true, true), true, true),
+        ] {
+            let mut j = job(Some(t));
+            end_tainted_round(&mut j, checked);
+            assert_eq!(covers(&p, &j), yes, "{checked}");
+            // it survives saving, and a later round that passes does not answer for this one
+            let mut j: Job = serde_json::from_value(serde_json::to_value(&j).unwrap()).unwrap();
+            j.taint = Some(taint(true, false));
+            end_tainted_round(&mut j, true);
+            assert_eq!(covers(&p, &j), yes);
+        }
+        // records from before this was noted
+        let old = |j: &Job| -> Job {
+            let mut v = serde_json::to_value(j).unwrap();
+            v.as_object_mut().unwrap().remove("unverifiedText");
+            serde_json::from_value(v).unwrap()
+        };
+        let mut j = job(None);
+        assert!(covers(&p, &old(&j)));
+        j.feedback_rounds = 1;
+        assert!(!covers(&p, &old(&j)));
+        let mut j = old(&job(Some(taint(false, false))));
+        end_tainted_round(&mut j, true);
+        j.feedback_rounds = 1;
+        assert!(!covers(&p, &j), "an old record stays with the user");
+    }
+
+    #[test]
+    fn steering_files_in_any_spelling() {
+        for f in ["package.json", "web/PACKAGE.json", "pac\u{212A}age.json", ".hu\u{17F}ky/pre-push", ".Git/config", "src/\u{e7}.rs"] {
+            assert!(is_steering_file(f), "{f}");
+        }
+        assert!(!is_steering_file("src/a.rs") && !is_steering_file("web/packages.json"));
+        assert!(crate::guardrails::paths::is_control_file("pac\u{212A}age.json"));
     }
 
     #[test]

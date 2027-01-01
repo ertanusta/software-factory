@@ -720,7 +720,7 @@ pub fn apply(job: &mut Job, action: Action, pipeline: &PipelineSettings) -> Resu
             job.state = S::Waiting;
             job.note.clear();
             if tips_match {
-                crate::guardrails::end_tainted_round(job);
+                crate::guardrails::end_tainted_round(job, true);
                 // The same push node runs again (without a check), only with the approved tips
                 job.push_heads = (!audit.heads.is_empty()).then_some(audit.heads);
                 job.push_event(tr!("Korkuluk denetimi onaylandı", "Guardrail check approved"), EventTone::Info);
@@ -789,7 +789,7 @@ pub fn apply(job: &mut Job, action: Action, pipeline: &PipelineSettings) -> Resu
             job.state = S::Waiting;
             job.phase = None;
             job.guardrail = None;
-            crate::guardrails::end_tainted_round(job);
+            crate::guardrails::end_tainted_round(job, false);
             job.note.clear();
             // Wait's consumed value is kept (§14.6): the same review does not open a new round
             job.push_event(tr!("Değişiklik korkuluk tarafından geri alındı; Bekle'ye dönüldü", "Change rejected by guardrail and reverted; back to Wait"), EventTone::Warn);
@@ -1928,7 +1928,7 @@ mod tests {
         assert!(x.guardrail.is_none() && x.taint.is_none());
         assert_eq!(x.audited_tasks, x.tasks.len());
         assert!(x.tasks.last().unwrap().tainted, "Task.tainted stays for memory");
-        assert!(!crate::guardrails::job_tainted(&x));
+        assert!(!crate::guardrails::job_tainted(&x) && !crate::guardrails::holds_unverified_text(&x));
         assert!(x.events.last().unwrap().text.contains("approved"));
     }
 
@@ -2000,6 +2000,7 @@ mod tests {
         let texts: Vec<&str> = j.events.iter().map(|e| e.text.as_str()).collect();
         assert!(texts.iter().any(|t| t.contains("reverted")), "{texts:?}");
         assert!(texts.iter().any(|t| t.contains("git:hooks/pre-commit")), "{texts:?}");
+        assert!(crate::guardrails::holds_unverified_text(&j), "the text is still in the task plan");
     }
 
     #[test]

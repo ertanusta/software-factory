@@ -503,7 +503,7 @@ mod tests {
         let _ = crate::jobs::routes::apply_action(&s, "p1", &job.id, crate::jobs::rules::Action::Block("x".into())).await;
         assert_eq!(s.leases.get("p1", &lease.slot_id).await.unwrap().tainted, Some(true));
         // the round ends clean: the mark is lifted
-        let j = s.jobs.update("p1", &job.id, crate::guardrails::end_tainted_round).await.unwrap().unwrap().0;
+        let j = s.jobs.update("p1", &job.id, |j| crate::guardrails::end_tainted_round(j, true)).await.unwrap().unwrap().0;
         crate::guardrails::sync_lease_taint(&s, "p1", &j).await;
         assert_eq!(s.leases.get("p1", &lease.slot_id).await.unwrap().tainted, Some(false));
         // a new lease given to a tainted job is tainted from the start

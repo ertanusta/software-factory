@@ -384,6 +384,10 @@ pub struct Job {
     /// Round tainted by external feedback (restricted command permission)
     #[serde(default)]
     pub taint: Option<Taint>,
+    /// Text from an unverified author is in the task plans and no audit passed for it: autonomous mode no longer
+    /// covers the job. `None` in records from before this was noted (`guardrails::holds_unverified_text`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unverified_text: Option<bool>,
     #[serde(default)]
     pub feedback_rounds: u32,
     #[serde(default)]
@@ -640,6 +644,7 @@ impl Job {
             changed_files: None,
             branch_bases: vec![],
             taint: None,
+            unverified_text: Some(false),
             feedback_rounds: 0,
             quarantine: vec![],
             quarantine_decided: vec![],

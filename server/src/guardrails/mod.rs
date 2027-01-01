@@ -71,10 +71,30 @@ pub fn unverified_dirs_note(dirs: &[String]) -> String {
 /// Ends the tainted round (audit passed, approved or reverted; or there is nothing to audit):
 /// the taint is lifted and tasks up to this point count as audited. `Task.tainted` stays for memory.
 /// The push binding (`push_heads`) is cleared too; callers of Passed/Approve write it again afterward.
-pub fn end_tainted_round(job: &mut crate::jobs::model::Job) {
+/// `checked`: the audit ran and passed, or the user approved the change. Otherwise text from an unverified
+/// author stays unchecked in the task plans, and the job keeps a mark of it.
+pub fn end_tainted_round(job: &mut crate::jobs::model::Job, checked: bool) {
+    let trusted = match &job.taint {
+        Some(t) => t.trusted_only && !t.reestablished,
+        None => !unaudited_tainted(job),
+    };
+    if !checked && !trusted {
+        job.unverified_text = Some(true);
+    }
     job.taint = None;
     job.audited_tasks = job.tasks.len();
     job.push_heads = None;
+}
+
+/// Did a round with text from an unverified author end without a passed audit or the user's approval. A record
+/// from before this was noted counts as such if it ever had a tainted round.
+pub fn holds_unverified_text(job: &crate::jobs::model::Job) -> bool {
+    job.unverified_text.unwrap_or_else(|| ever_tainted(job))
+}
+
+/// Did outside feedback ever reach the job, as far as the record tells
+pub fn ever_tainted(job: &crate::jobs::model::Job) -> bool {
+    job.taint.is_some() || job.feedback_rounds > 0 || job.guardrail.is_some() || job.tasks.iter().any(|t| t.tainted)
 }
 
 /// Is an agent session started in this stage tainted (Decision 2): the job is tainted and the stage is
@@ -417,7 +437,7 @@ mod tests {
         j.tasks.push(t);
         assert!(job_tainted(&j), "a later tainted task re-taints");
         j.tasks[1].tainted = false;
-        end_tainted_round(&mut j);
+        end_tainted_round(&mut j, true);
         assert_eq!(j.audited_tasks, 2);
     }
 

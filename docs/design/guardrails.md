@@ -136,15 +136,22 @@ guardrails: {
 With this project setting Software Factory answers for the user in Development, Test and the chain. Code: `server/src/autonomous/`.
 
 - **Permission requests** are approved once, at the point where the user would be asked. Nothing is added to the allowed commands, and what is refused without asking stays refused.
-- **Commands** pass only if the whole text can be read with certainty and every program, subcommand and option is on a list of everyday build, test and file tools (or starts with an entry of the project's own command list). Paths must stay in the slot after following links. Edits must be inside the slot and not in a file that steers builds, git or agents.
+- **Commands** pass only if all of this holds. Everything else is asked, so a gap in the table costs a question and not a mistake.
+  - **Plain text:** unquoted words of ASCII letters, digits and `_ . / : @ % + , - =`, or quoted text without `$`, backtick, backslash, `!` and control characters. Commands are joined by `&&`, `||`, `;`, `|` or a newline. Redirects go to `/dev/null` or a file in the slot. bash and zsh read such text the same way.
+  - **Table:** program, subcommand, options and the kind of every argument are in `server/src/autonomous/table.txt`. There is no inline code (`-c`, `-e`) and no wrapper except `timeout <n>`. Packages are installed by name and version only. Tools run through `npx` have to be installed in the project.
+  - **Names:** script, task, target and program names that stand for publishing, deploying or dropping data are asked. Framework consoles (`artisan`, `manage.py`) have a list of harmless subcommands.
+  - **Paths** stay in the slot after following links. Writes do not touch files that steer builds, git or agents, and have ASCII names only. After a command that may move links or folders (`mv`, `cp -R`, `git stash`) a later path in the same command is asked.
+- **Folder:** the shell of an agent keeps its folder between calls. An approved command therefore runs in a subshell that starts in the slot folder, and the agent is told when that differs from where it was. `cd web && npm test` works; a `cd` alone, or anywhere but at the start, is asked.
+- **Edits** must be inside the slot, with an ASCII path, and not in a file that steers builds, git or agents.
 - **`git push`** passes only as a plain push of the job's own branch to a remote that is already configured.
 - **Questions** are answered if every question of the round has a recommended option, at most 5 rounds per job and stage. Otherwise the whole round waits.
 - **Outside feedback:** a tainted round is covered only if every note came from a verified author and none was flagged, left unscreened by a failure or released from quarantine (`Taint.trusted_only`, missing in old records: not covered). The agent's own `git push` is asked in such a round; the chain pushes after the audit. Jobs that were linked to an external item are not covered.
+- **After such a round** the text is still in the plan of the fix task. If the round had text from an unverified author and ended without a passed audit or the user's approval (also after a revert, or with B off), the job keeps the mark `unverifiedText` and is not covered any more. An old record without this field counts as marked if it ever had a tainted round.
 - **Always the user's:** approvals between stages, untested items of a test report, guardrail and quarantine decisions, usage limits, Wait nodes, script approvals and split proposals.
 - **Record:** each approval and answer is a job event and a note in the chat.
 - **Switch:** only `PUT /api/projects/{id}/autonomous` from the UI. Turning it on settles waiting requests that meet the rules; turning it off counts from the next request.
 
-**This is a filter, not a sandbox.** Project scripts, tests and build files run unread and can do anything the user account can. A script that publishes something is noticed only by its name.
+**It protects against accidents, it is not a sandbox.** Project scripts, tests and build files run unread and can do anything the user account can. A script that publishes something is noticed only by its name.
 
 ## 8. Quota (always on)
 

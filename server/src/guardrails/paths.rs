@@ -46,9 +46,15 @@ pub(crate) const PM_CONTROL_FILES: &[&str] = &[
 pub(crate) const PM_CONTROL_SUFFIXES: &[&str] = &[".gradle", ".gradle.kts", ".csproj", ".fsproj", ".sln", ".mk"];
 /// Folders where everything underneath counts as a control file
 pub(crate) const PM_CONTROL_DIRS: &[&str] = &["gradle/wrapper", ".mvn", ".yarn/releases", ".yarn/plugins", "buildsrc"];
+/// The name as a file system that ignores case compares it, also for letters whose other case is ASCII
+/// (U+212A is a `k`, U+017F an `s`)
+pub(crate) fn fold_case(s: &str) -> String {
+    s.chars().flat_map(char::to_uppercase).flat_map(char::to_lowercase).collect()
+}
+
 /// Is the relative path (`/` separated) a package manager control file
 pub(crate) fn is_control_file(rel: &str) -> bool {
-    let l = rel.to_ascii_lowercase();
+    let l = fold_case(rel);
     let name = l.rsplit('/').next().unwrap_or(&l);
     let slashed = format!("/{l}");
     PM_CONTROL_FILES.iter().any(|f| if f.contains('/') { slashed.ends_with(&format!("/{f}")) } else { name == *f })
@@ -86,14 +92,14 @@ pub fn glob_match(pattern: &str, path: &str) -> bool {
 
 /// Is the path protected (default list + the project's extra patterns; case insensitive)
 pub fn is_protected(path: &str, extra: &[String]) -> bool {
-    let p = path.to_ascii_lowercase();
-    PROTECTED.iter().copied().chain(extra.iter().map(String::as_str)).any(|g| glob_match(&g.to_ascii_lowercase(), &p))
+    let p = fold_case(path);
+    PROTECTED.iter().copied().chain(extra.iter().map(String::as_str)).any(|g| glob_match(&fold_case(g), &p))
 }
 
 /// Is the path a build file (`BUILD_FILES` or a package manager control file)
 pub fn is_build_file(path: &str) -> bool {
-    let p = path.to_ascii_lowercase();
-    BUILD_FILES.iter().any(|g| glob_match(&g.to_ascii_lowercase(), &p)) || is_control_file(path)
+    let p = fold_case(path);
+    BUILD_FILES.iter().any(|g| glob_match(&fold_case(g), &p)) || is_control_file(path)
 }
 
 /// Lexical and (if different) canonical form of the path, no trailing `/` (e.g. macOS `/var` →

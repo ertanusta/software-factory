@@ -1,0 +1,187 @@
+# What autonomous mode may run without asking, one command per line:
+#
+#   program subcommand | options | arguments | options after `--` | arguments after `--`
+#
+# `a,b` in the first column are alternatives, `^` stands for options before the subcommand. Without the last two
+# columns a `--` is asked. An option that is not here is asked, so a missing entry only costs a question.
+#
+# Options:   --x  plain     --x=KIND  takes a value     -x~KIND  value may be attached (-j4)
+#            --x?KIND  value only as --x=value, or none     -[abc]  any of these letters together     -#  -20
+# Arguments: KIND  one     KIND?  at most one     KIND*  any number     KIND+  at least one
+# The kinds are in `command.rs` (`Checker::value`). `@name` inserts a group of options:
+@gitread = --stat --name-only --name-status --numstat --shortstat --oneline --no-color --color?name --graph --all --decorate?name --abbrev-commit --no-patch -p --patch -w --follow --reverse --first-parent --no-merges --merges -n~num -# -U~num --unified?num --max-count?num --since?text --until?text --author?text --grep?text --format?text --pretty?text --word-diff?name
+@script = --run --ci --coverage --no-coverage --watch?name --watchAll?name --silent --verbose --bail?num --reporter=name -t=arg --testNamePattern=arg --grep=arg --project=name --fix --check -u --update --headed --passWithNoTests --runInBand
+@npm = -s --silent --if-present --no-fund --no-audit --prefer-offline --legacy-peer-deps --ignore-scripts --loglevel=name -w=ws --workspace=ws --workspaces --prefix=dir
+@save = -D --save-dev -E --save-exact --no-save -P --save-prod
+@cargo = --release -r -q --quiet -v --verbose --all-features --no-default-features --lib --bins --tests --benches --examples --all-targets --workspace --all --locked --offline --frozen -p=task --package=task --bin=task --example=task --test=name --bench=name --features=list -F=list -j~num --jobs=num --profile=name --exclude=name --color=name --message-format=name --manifest-path=path
+@composer = -n --no-interaction --no-dev --dev --no-scripts --prefer-dist -o --optimize-autoloader --no-progress -q --quiet -W --with-all-dependencies
+@phpunit = --filter=text --testsuite=name --group=name --exclude-group=name --stop-on-failure --testdox --no-coverage --colors?name --compact --parallel
+
+# reading
+ls | -[alhA1RtrSFdpsin] --color?name | read*
+cat | -[nbs] | read*
+head,tail | -# -n~num -c~num -q | read*
+wc | -[lwcm] | read*
+sort | -[nrufhV] -k~list | read*
+uniq | -[cdui] | read?
+cut | -d~text -f~list -c~list | read*
+tr | -[cds] | text+
+grep | -[rnilLvEFGwcohHqsxaI] -A~num -B~num -C~num -m~num --include=text --exclude=text --exclude-dir=text --color?name | text read*
+rg | -[nilvwFcosSuUHNI] -A~num -B~num -C~num -m~num -g~text --glob=text -t~name --type=name --hidden --no-ignore --no-heading --count --files-with-matches --line-number --ignore-case | text read*
+jq | -[rcnsSeaC] | text read*
+find | -name=text -iname=text -path=text -ipath=text -type=name -maxdepth=num -mindepth=num -not -o -a -print -prune -empty | read*
+sed | -n -E | lines read*
+diff | -[urNqwBbi] --brief | path path
+cmp | -s | path path
+tree | -[adf] -L~num -I~text | read*
+du | -[shack] -d~num | read*
+file,realpath,stat | | read+
+which | | name+
+pwd,true,false,date |
+sleep | | num
+
+# files in the slot
+mkdir | -p | out+
+touch | | out+
+cp | -[rRpafvn] | path+ out
+mv | -[fvn] | out+ out
+rm | -[rRfv] | out+
+rmdir | | out+
+tee | -a | out+
+
+git status | -s -b -sb --short --branch --porcelain?name --ignored --untracked-files?name | git* | | git*
+git diff | @gitread --cached --staged --check --exit-code --quiet | rev* | | git*
+git log,show | @gitread | rev* | | git*
+git blame | -L~list | git
+git rev-parse | --abbrev-ref --short --verify --show-toplevel --show-prefix --is-inside-work-tree | rev*
+git rev-list | --count | rev+
+git merge-base | | rev rev
+git ls-files | -[cdmos] --others --exclude-standard --cached --modified --deleted | git* | | git*
+git branch | -a -r -v -vv --all --remotes --list --show-current --no-color |
+git remote | -v |
+git remote get-url | | remote
+git fetch | -q --quiet -p --prune --all --no-tags | remote?
+git add | -A --all -u --update -N --intent-to-add -v -n --dry-run | git* | | git*
+git commit | -m~text --message=text -a --all -am=text -q --quiet -s --signoff |
+git stash | -u --include-untracked |
+git stash push | -u --include-untracked -k --keep-index --staged -m~text --message=text | git* | | git*
+git stash pop,apply,list,show | --index --stat -p |
+git restore | -S --staged -W --worktree -q --quiet | named+ | | named+
+git checkout | | | | named+
+git mv | | gitout+ gitout
+git rm | -[rfq] --cached | gitout+ | | gitout+
+
+npm ^ | @npm
+npm run,run-script | @npm | task arg* | @script | arg*
+npm test,t,start | @npm | arg* | @script | arg*
+npm ci | @npm --omit=name |
+npm install,i,add | @npm @save --omit=name | pkg*
+npm uninstall,remove,rm,update | @npm @save | pkg*
+npm ls,list,outdated,view,why,explain | @npm --depth=num --all --json | pkg*
+npm audit | --omit=name --json |
+pnpm ^ | -C=dir --dir=dir --filter=ws -F=ws -r --recursive -w -s --silent
+yarn ^ | --cwd=dir -s --silent --frozen-lockfile --immutable
+bun ^ | --cwd=dir --silent
+pnpm,yarn,bun run | @script | task arg* | @script | arg*
+pnpm,yarn,bun test | @script | arg* | @script | arg*
+yarn | --frozen-lockfile --immutable --silent |
+pnpm,yarn,bun install,i | --frozen-lockfile --immutable --prefer-offline --ignore-scripts --silent |
+pnpm,yarn,bun add | @save --dev --exact -w -d | pkg+
+pnpm,yarn,bun remove | -w | pkg+
+pnpm,yarn ls,list,outdated,why | --depth=num --json | pkg*
+
+# installed in the project, started through npx and the like
+vitest | --run --coverage |
+vitest run | @script | path*
+jest | @script -i --maxWorkers=num --testPathPattern=text | path*
+tsc,vue-tsc | --noEmit -b --build -p=path --project=path --pretty?name --skipLibCheck --strict | path*
+eslint | --fix --quiet --cache --max-warnings=num --ext=list -f=name --format=name | path*
+prettier | --check --write -c -w -l --list-different --ignore-unknown | path*
+biome check,lint,format,ci | --write --fix | path*
+oxlint,stylelint | --fix | path*
+svelte-check,knip,tsup |
+vite build | --mode=name --logLevel=name |
+webpack | --mode=name |
+rollup | -c |
+next,astro build,lint,check |
+playwright test | --project=name -g=text --grep=text --reporter=name --workers=num --headed | path*
+cypress run | --spec=path |
+turbo run | --filter=ws | task+
+node ^ | --no-warnings --enable-source-maps --experimental-strip-types --check
+node --test | --test-only --test-name-pattern=text --test-concurrency=num --test-timeout=num --test-reporter=name --experimental-strip-types | path*
+
+cargo build,b,check,c | @cargo |
+cargo test,t,bench | @cargo --no-run --no-fail-fast --doc | text? | --nocapture --ignored --include-ignored --exact --show-output -q --quiet --test-threads=num --skip=text | text*
+cargo nextest run | @cargo --no-fail-fast | text*
+cargo clippy | @cargo --fix --allow-dirty --allow-staged --no-deps | | -D=list -W=list -A=list |
+cargo run,r | @cargo | arg* | | arg*
+cargo fmt | --all --check -p=task | | --check |
+cargo doc | @cargo --no-deps |
+cargo tree,metadata,update,fetch | -p=task --locked --offline --no-deps --format-version=num |
+cargo add | --dev --build -F=list --features=list --no-default-features --optional -p=task | crate+
+cargo remove | --dev --build -p=task | crate+
+cargo clean | -p=task --release |
+rustfmt | --check --edition=num | path+
+
+go test | -v -race -short -cover -failfast -json -benchmem -count=num -run=text -skip=text -bench=text -timeout=num -tags=list -p=num -parallel=num -coverprofile=out | path*
+go build,vet | -v -race -tags=list -o=out | path*
+go run | -race | gorun arg*
+go fmt | | path*
+go list | -m -json | path*
+go mod tidy,download,verify |
+go clean | -testcache |
+go version |
+gofmt | -[ldws] | path+
+golangci-lint run | --fix --timeout=num | path*
+
+python ^ | -u -B
+pytest | -[xqvsl] --exitfirst --quiet --verbose --showlocals --lf --last-failed --ff --failed-first --co --collect-only --no-header --no-cov -k=text -m=text --tb=name --maxfail=num --durations=num -n=name --cov?path --cov-report=name -r~name | test*
+unittest | -v -f -k=text | name*
+unittest discover | -v -f -s=path -p=text |
+ruff check | --fix --diff --statistics --no-cache --select=list --ignore=list --output-format=name | path*
+ruff format | --check --diff | path*
+black | --check --diff -q | path+
+isort | --check-only --diff | path+
+mypy | --strict --ignore-missing-imports | path*
+flake8,pylint,pyright | | path*
+venv | | out
+pip list,show,freeze,check | | name*
+venv-pip install | -U --upgrade -q -r=path -e=path | pypi*
+uv sync,lock,tree,venv | --frozen --locked --all-extras --dev --group=name --extra=name |
+uv add,remove | --dev --group=name --optional=name | pypi+
+uv pip list,show,freeze,check | | name*
+uv pip install | -U --upgrade -q -r=path -e=path | pypi*
+poetry install,lock,check,show,update | --no-root --sync --with=list -n --no-interaction | pypi*
+poetry add,remove | --group=name -G=name --dev | pypi+
+
+composer install,update,dump-autoload,validate,show,outdated | @composer | vendor*
+composer require,remove | @composer | vendor+
+composer run,run-script | | task arg* | @phpunit | arg*
+composer test,lint | | arg* | @phpunit | arg*
+php -l | | path
+phpunit,pest | @phpunit | path*
+phpstan analyse,analyze | --level=name --memory-limit=name --no-progress --error-format=name | path*
+pint | --test --dirty | path*
+php-cs-fixer fix | --dry-run --diff | path*
+
+# framework consoles: harmless subcommands only
+artisan test | @phpunit | path*
+artisan list,about,route:list,config:clear,cache:clear,route:clear,view:clear,migrate:status |
+console list,about,debug:router,lint:container,cache:clear |
+manage.py test | --keepdb --failfast --parallel?num -v=num | name*
+manage.py check,showmigrations |
+manage.py makemigrations | --check --dry-run | name*
+
+gradle | -q --quiet --info --stacktrace --offline --no-daemon --continue --parallel --build-cache --rerun-tasks --tests=text -x=gradle -p=path | gradle+
+mvn | -q -B -o -U -e -am -ntp -DskipTests -Dtest?text -pl=text -T=name | goal+
+make,gmake | -C=dir -j -j~num -s -k -n | task*
+
+docker compose ^ | -f=file --file=file --profile=name
+docker compose up | -d --detach --build --wait --force-recreate --no-deps --remove-orphans | name*
+docker compose down | --remove-orphans |
+docker compose ps,logs | -a --all --tail=num --no-color | name*
+docker compose build | --no-cache --pull | name*
+docker compose exec ^ | -T
+
+# scripts of the project
+script | --help --verbose --quiet --check --fix --dry-run | arg*
