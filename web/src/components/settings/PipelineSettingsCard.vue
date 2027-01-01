@@ -17,12 +17,13 @@ const props = defineProps<{ project: Project }>()
 // If an old project response has no `memory`, the server default (on, always)
 const defaultGuardrails = (): GuardrailSettings => ({ screenInput: true, containTainted: true, maxFeedbackRounds: 5, maxNotesPerAuthor: 3, extraProtected: [] })
 const clone = (p: PipelineSettings): PipelineSettings =>
-  JSON.parse(JSON.stringify({ ...p, chain: p.chain ?? [], memory: p.memory ?? { enabled: true, window: 'always', wiki: true }, guardrails: { ...defaultGuardrails(), ...p.guardrails } }))
+  JSON.parse(JSON.stringify({ ...p, chain: p.chain ?? [], memory: p.memory ?? { enabled: true, window: 'always', wiki: true }, docRefresh: p.docRefresh ?? { enabled: false, jobs: 5 }, guardrails: { ...defaultGuardrails(), ...p.guardrails } }))
 const memory = computed(() => form.value.memory ?? { enabled: true, window: 'always' as const, wiki: true })
 function setMemory(patch: Partial<NonNullable<PipelineSettings['memory']>>) {
   form.value.memory = { ...memory.value, ...patch }
 }
 const form = ref<PipelineSettings>(clone(props.project.pipeline))
+const docRefresh = computed(() => form.value.docRefresh!)
 const guardrails = computed(() => form.value.guardrails!)
 // Textarea text is kept separately (so empty lines don't vanish while typing); empty lines are dropped on save
 const parseLines = (s: string) => s.split('\n').map(l => l.trim()).filter(Boolean)
@@ -71,6 +72,7 @@ const phaseToggles = [
 
 /** Guardrail number fields are integers 1–20 */
 const guardNumberOk = (v: unknown) => Number.isInteger(v) && (v as number) >= 1 && (v as number) <= 20
+const docRefreshOk = computed(() => Number.isInteger(docRefresh.value.jobs) && docRefresh.value.jobs >= 1 && docRefresh.value.jobs <= 50)
 const waitOk = computed(() => Number.isInteger(form.value.questionWaitMinutes) && form.value.questionWaitMinutes >= 0 && form.value.questionWaitMinutes <= 240)
 const handoffOk = computed(() => Number.isInteger(form.value.handoffContextTokens) && (form.value.handoffContextTokens === 0 || (form.value.handoffContextTokens >= 20000 && form.value.handoffContextTokens <= 1000000)))
 const roundsOk = computed(() => Number.isInteger(form.value.testFixRounds) && form.value.testFixRounds >= 1 && form.value.testFixRounds <= 10)
@@ -363,6 +365,31 @@ async function save() {
           </span>
         </li>
         <li class="row">
+          <span class="row-text">
+            <span class="row-title">{{ t('pipeline.docRefresh') }}</span>
+            <span class="field-hint">{{ t('pipeline.docRefreshHint') }}</span>
+            <span v-if="!docRefreshOk" id="pl-doc-refresh-err" class="block text-[11px] text-destructive" role="alert">{{ t('pipeline.docRefreshRange') }}</span>
+          </span>
+          <span class="row-control">
+            <Input
+              v-if="docRefresh.enabled || !docRefreshOk" id="pl-doc-refresh" v-model.number="docRefresh.jobs" type="number" min="1" max="50" class="h-7 w-16 text-right text-xs"
+              :aria-label="`${t('pipeline.docRefresh')}: ${t('pipeline.docRefreshJobs')}`" :aria-invalid="!docRefreshOk" aria-describedby="pl-doc-refresh-err"
+            />
+            <span v-if="docRefresh.enabled || !docRefreshOk" class="unit">{{ t('pipeline.docRefreshJobs') }}</span>
+            <button
+              type="button"
+              role="switch"
+              :aria-checked="docRefresh.enabled"
+              :aria-label="t('pipeline.docRefresh')"
+              class="touch-area relative flex h-4 w-7 shrink-0 items-center rounded-full p-0.5 transition-colors"
+              :class="docRefresh.enabled ? 'bg-primary' : 'bg-muted'"
+              @click="docRefresh.enabled = !docRefresh.enabled"
+            >
+              <span class="size-3 rounded-full bg-background shadow transition-transform" :class="docRefresh.enabled && 'translate-x-3'" />
+            </button>
+          </span>
+        </li>
+        <li class="row">
           <label for="pl-prefix" class="row-text">
             <span class="row-title">{{ t('pipeline.keyPrefix') }}</span>
             <span class="field-hint">{{ t('pipeline.keyPrefixHint', { key: `${form.keyPrefix.trim().toUpperCase() || 'SF'}-1` }) }}</span>
@@ -388,7 +415,7 @@ async function save() {
     <div class="flex items-center gap-2 rounded-xl border bg-card px-3 py-2 shadow-xs xl:col-span-2">
       <p class="flex-1 text-xs text-muted-foreground">{{ dirty ? t('slots.unsaved') : t('slots.allSaved') }}</p>
       <Button v-if="dirty" variant="ghost" size="sm" class="h-7" @click="form = clone(project.pipeline)"><RotateCcw /> {{ t('common.reset') }}</Button>
-      <Button size="sm" class="h-7" :disabled="!dirty || saving || !waitOk || !prefixOk || !handoffOk || !roundsOk || !guardrailsOk || !chainOk" @click="save">
+      <Button size="sm" class="h-7" :disabled="!dirty || saving || !waitOk || !prefixOk || !handoffOk || !roundsOk || !guardrailsOk || !docRefreshOk || !chainOk" @click="save">
         <LoaderCircle v-if="saving" class="animate-spin" /> {{ t('common.save') }}
       </Button>
     </div>

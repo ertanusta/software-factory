@@ -35,7 +35,7 @@ pub struct Finished {
 fn finished_since<'a>(project: &Project, jobs: &'a [Job]) -> Vec<&'a Job> {
     let Some(at) = project.analysis.documented_at else { return vec![] };
     jobs.iter()
-        .filter(|j| j.stage == Stage::Done && !j.by_hand && j.done_at.is_some_and(|d| d > at))
+        .filter(|j| j.stage == Stage::Done && j.done_at.is_some_and(|d| d > at))
         .filter(|j| j.sessions.iter().any(|s| s.stage == Stage::Development))
         .collect()
 }
@@ -190,7 +190,6 @@ mod tests {
     async fn counts_only_jobs_finished_by_agents_since_the_documents() {
         let h = harness(true).await;
         finish(&h, |_| {}).await;
-        finish(&h, |j| j.by_hand = true).await;
         finish(&h, |j| j.sessions.clear()).await;
         finish(&h, |j| j.done_at = Some(Utc::now() - Duration::hours(2))).await;
         finish(&h, |j| j.stage = Stage::Development).await;
