@@ -52,6 +52,8 @@ export function upsertJob(j: Job) {
   if (j.projectId !== jobsState.projectId) return
   const i = jobsState.jobs.findIndex(x => x.id === j.id)
   if (i === -1) jobsState.jobs.push(j)
+  // The answer to a request can arrive after a newer version from the event stream
+  else if (Date.parse(j.updatedAt) < Date.parse(jobsState.jobs[i]!.updatedAt)) return
   else jobsState.jobs[i] = j
   scheduleSlots()
 }
