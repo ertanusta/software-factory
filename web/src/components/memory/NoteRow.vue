@@ -41,7 +41,7 @@ const fmt = (v: number) => (Math.round(v * 100) / 100).toString()
       <span v-if="note.sourceRef" class="font-mono text-[10px] break-all text-muted-foreground">{{ sourceLabel(note.sourceRef) }}</span>
       <RouterLink
         v-if="note.jobId && note.jobKey && !hideJob" :to="{ path: `/projects/${projectId}/jobs`, query: { job: note.jobId } }"
-        class="font-mono text-[10px] text-primary hover:underline" :title="t('memory.search.sourceJob')"
+        class="touch-area relative font-mono text-[10px] text-primary hover:underline" :title="t('memory.search.sourceJob')"
       >{{ note.jobKey }}</RouterLink>
       <span class="ml-auto flex items-center gap-1">
         <button

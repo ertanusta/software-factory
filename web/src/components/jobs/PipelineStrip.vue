@@ -70,7 +70,7 @@ const columns = computed(() => props.stages.map((stage) => {
         <div class="mt-1.5 flex max-w-full flex-wrap justify-center gap-0.5">
           <button
             v-for="j in c.list.slice(0, 4)" :key="j.id" type="button"
-            class="rounded px-1 font-mono text-[10px] tabular-nums transition-colors"
+            class="rounded px-1 font-mono text-[10px] tabular-nums transition-colors pointer-coarse:min-h-7 pointer-coarse:min-w-7 pointer-coarse:text-xs"
             :class="[
               CHIP[toneOf(j)],
               selected === j.id && 'ring-1 ring-primary',

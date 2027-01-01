@@ -71,7 +71,7 @@ function goToProject() {
     </aside>
 
     <!-- Content -->
-    <main ref="scroller" class="flex min-h-dvh flex-col lg:h-dvh lg:overflow-y-auto">
+    <main ref="scroller" class="flex min-h-dvh min-w-0 flex-col lg:h-dvh lg:overflow-y-auto">
       <header class="sticky top-0 z-20 border-b bg-background/85 px-4 py-3 backdrop-blur-md sm:px-8 lg:hidden">
         <div class="mx-auto flex max-w-xl items-center gap-4">
           <BrandMark compact />

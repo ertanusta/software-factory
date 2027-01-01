@@ -1,11 +1,12 @@
 <script setup lang="ts">
 // Project > Memory: note search + distillation queue; health, rule proposals and glossary tabs (?tab=)
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { BookA, BookOpenText, HeartPulse, Lightbulb, NotebookText } from 'lucide-vue-next'
 import { api } from '@/api'
 import { t } from '@/i18n'
 import { appState, upsertProject } from '@/stores/app'
+import { useTabBar } from '@/lib/tabs'
 import { memoryEnabled } from '@/lib/memory'
 import { Skeleton } from '@/components/ui/skeleton'
 import AppShell from '@/components/layout/AppShell.vue'
@@ -38,6 +39,7 @@ const tab = computed<TabId>({
   set: v => router.replace({ query: { ...route.query, tab: v === 'notes' ? undefined : v } }),
 })
 
+useTabBar(useTemplateRef<HTMLElement>('tabBar'), () => tab.value)
 const ruleProposals = ref(0)
 const seedPending = ref(0)
 const openProposals = computed(() => ruleProposals.value + seedPending.value)
@@ -80,7 +82,7 @@ watch(id, load)
         <RouterLink :to="{ path: `/projects/${id}/settings`, query: { tab: 'pipeline' } }" class="ml-1 font-medium underline">{{ t('memory.openSettings') }}</RouterLink>
       </p>
 
-      <nav class="-mx-3 mb-4 overflow-x-auto border-b px-3 sm:-mx-5 sm:px-5" role="tablist">
+      <nav ref="tabBar" class="-mx-3 mb-4 overflow-x-auto border-b px-3 sm:-mx-5 sm:px-5" role="tablist">
         <div class="flex gap-1">
           <button
             v-for="x in TABS" :key="x.id" type="button" role="tab" :aria-selected="tab === x.id"
@@ -102,7 +104,7 @@ watch(id, load)
             <SeedCard :project-id="id" :enabled="enabled" @pending="seedPending = $event" />
           </div>
         </div>
-        <WikiCard v-else-if="tab === 'wiki'" :project-id="id" :enabled="enabled && (project.pipeline.memory?.wiki ?? false)" />
+        <WikiCard v-else-if="tab === 'wiki'" :project-id="id" :enabled="enabled && (project.pipeline.memory?.wiki ?? true)" />
         <MemoryHealthCard v-else-if="tab === 'health'" :project-id="id" />
         <div v-else-if="tab === 'proposals'" class="space-y-3">
           <SeedProposalsCard :project-id="id" @changed="loadCounts" />

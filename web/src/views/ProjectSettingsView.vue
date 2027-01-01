@@ -1,11 +1,12 @@
 <script setup lang="ts">
 // Project settings: tabs (?tab=) for general, slots, models, integrations, Claude.
-import { computed, nextTick, onMounted, watch } from 'vue'
+import { computed, nextTick, onMounted, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Blocks, Bot, Boxes, FileCode2, Settings2, Workflow } from 'lucide-vue-next'
 import { api } from '@/api'
 import { t } from '@/i18n'
 import { appState, upsertProject } from '@/stores/app'
+import { useTabBar } from '@/lib/tabs'
 import { Skeleton } from '@/components/ui/skeleton'
 import AppShell from '@/components/layout/AppShell.vue'
 import ClaudeFilesCard from '@/components/settings/ClaudeFilesCard.vue'
@@ -39,6 +40,7 @@ const tab = computed<TabId>({
   get: () => (TABS.some(x => x.id === route.query.tab) ? route.query.tab : 'general') as TabId,
   set: v => router.replace({ query: { ...route.query, tab: v === 'general' ? undefined : v } }),
 })
+useTabBar(useTemplateRef<HTMLElement>('tabBar'), () => tab.value)
 const highlight = computed(() => route.query.highlight === 'git')
 
 async function load() {
@@ -72,7 +74,7 @@ watch(id, load)
         </h1>
       </header>
 
-      <nav class="-mx-3 mb-4 overflow-x-auto border-b px-3 sm:-mx-5 sm:px-5" role="tablist">
+      <nav ref="tabBar" class="-mx-3 mb-4 overflow-x-auto border-b px-3 sm:-mx-5 sm:px-5" role="tablist">
         <div class="flex gap-1">
           <button
             v-for="x in TABS" :key="x.id" type="button" role="tab" :aria-selected="tab === x.id"

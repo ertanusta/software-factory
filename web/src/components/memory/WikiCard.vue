@@ -102,7 +102,7 @@ async function remove() {
       </ul>
       <article v-if="selected" class="min-w-0 space-y-2.5 px-3 py-2.5 text-xs sm:px-4">
         <header class="flex flex-wrap items-start gap-2">
-          <h3 class="min-w-0 flex-1 text-sm font-semibold break-words" lang="en">{{ selected.title }}</h3>
+          <h3 class="min-w-0 flex-1 text-sm font-semibold break-words max-sm:basis-full" lang="en">{{ selected.title }}</h3>
           <Button v-if="selected.canUndo" variant="outline" size="sm" class="h-7 px-2 text-xs" :disabled="busy" @click="undo"><Undo2 class="size-3.5" /> {{ t('memory.wiki.undo') }}</Button>
           <Button variant="ghost" size="icon" class="size-7 text-destructive" :disabled="busy" :aria-label="t('common.delete')" @click="deleteOpen = true"><Trash2 class="size-3.5" /></Button>
         </header>

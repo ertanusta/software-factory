@@ -69,7 +69,7 @@ async function save() {
           <option value="">{{ t('git.repoLinkNone') }}</option>
           <option v-for="i in codeIntegrations" :key="i.id" :value="i.id">{{ integrationLabel(i) }}</option>
         </select>
-        <Input v-model="row.scope" :disabled="!row.integrationId" class="h-7 min-w-0 flex-1 font-mono text-xs" :placeholder="t('git.repoLinkScope')" />
+        <Input v-model="row.scope" :disabled="!row.integrationId" class="h-7 min-w-0 flex-1 font-mono text-xs max-sm:basis-full" :placeholder="t('git.repoLinkScope')" />
         <button
           v-if="suggestion(row)" type="button" class="text-[11px] text-primary hover:underline"
           @click="applySuggestion(row, suggestion(row)!)"

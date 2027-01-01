@@ -16,7 +16,8 @@ const html = computed(() => DOMPurify.sanitize(marked.parse(props.source, { asyn
     class="prose prose-sm max-w-none dark:prose-invert prose-headings:tracking-tight
            prose-a:text-primary prose-code:rounded prose-code:bg-muted prose-code:px-1 prose-code:py-0.5 prose-code:font-normal
            prose-code:before:content-none prose-code:after:content-none prose-pre:bg-muted prose-pre:text-foreground
-           [&_table]:block [&_table]:overflow-x-auto [&_table]:whitespace-nowrap sm:[&_table]:table sm:[&_table]:whitespace-normal"
+           [&_table]:block [&_table]:overflow-x-auto sm:[&_table]:table
+           max-sm:[&_td]:min-w-24 max-sm:[&_td]:wrap-anywhere max-sm:[&_th]:min-w-24"
     :class="compact
       ? 'text-xs! leading-relaxed! prose-h1:text-sm prose-h2:mt-4 prose-h2:mb-1.5 prose-h2:text-[13px] prose-h3:mt-3 prose-h3:mb-1 prose-h3:text-xs prose-p:my-1.5 prose-ul:my-1.5 prose-ol:my-1.5 prose-li:my-0.5 prose-pre:text-[11px] prose-code:text-[11px] [&_pre]:whitespace-pre-wrap [&_pre]:break-words [&_pre_code]:whitespace-pre-wrap'
       : 'sm:prose-base prose-h1:text-2xl prose-h2:mt-8 prose-h2:border-b prose-h2:pb-2 prose-h2:text-lg'"

@@ -17,8 +17,8 @@ const props = defineProps<{ project: Project }>()
 // If an old project response has no `memory`, the server default (on, always)
 const defaultGuardrails = (): GuardrailSettings => ({ screenInput: true, containTainted: true, maxFeedbackRounds: 5, maxNotesPerAuthor: 3, extraProtected: [] })
 const clone = (p: PipelineSettings): PipelineSettings =>
-  JSON.parse(JSON.stringify({ ...p, chain: p.chain ?? [], memory: p.memory ?? { enabled: true, window: 'always' }, guardrails: { ...defaultGuardrails(), ...p.guardrails } }))
-const memory = computed(() => form.value.memory ?? { enabled: true, window: 'always' as const })
+  JSON.parse(JSON.stringify({ ...p, chain: p.chain ?? [], memory: p.memory ?? { enabled: true, window: 'always', wiki: true }, guardrails: { ...defaultGuardrails(), ...p.guardrails } }))
+const memory = computed(() => form.value.memory ?? { enabled: true, window: 'always' as const, wiki: true })
 function setMemory(patch: Partial<NonNullable<PipelineSettings['memory']>>) {
   form.value.memory = { ...memory.value, ...patch }
 }
@@ -240,7 +240,7 @@ async function save() {
               role="switch"
               :aria-checked="!!form.resumeAfterRestart"
               :aria-label="t('pipeline.resumeAfterRestart')"
-              class="flex h-4 w-7 shrink-0 items-center rounded-full p-0.5 transition-colors"
+              class="touch-area relative flex h-4 w-7 shrink-0 items-center rounded-full p-0.5 transition-colors"
               :class="form.resumeAfterRestart ? 'bg-primary' : 'bg-muted'"
               @click="form.resumeAfterRestart = !form.resumeAfterRestart"
             >
@@ -259,7 +259,7 @@ async function save() {
               role="switch"
               :aria-checked="form.forwardUnverifiedFeedback"
               :aria-label="t('pipeline.forwardUnverified')"
-              class="flex h-4 w-7 shrink-0 items-center rounded-full p-0.5 transition-colors"
+              class="touch-area relative flex h-4 w-7 shrink-0 items-center rounded-full p-0.5 transition-colors"
               :class="form.forwardUnverifiedFeedback ? 'bg-primary' : 'bg-muted'"
               @click="form.forwardUnverifiedFeedback = !form.forwardUnverifiedFeedback"
             >
@@ -281,7 +281,7 @@ async function save() {
               role="switch"
               :aria-checked="guardrails[g.key]"
               :aria-label="t(`pipeline.guardrails.${g.id}`)"
-              class="flex h-4 w-7 shrink-0 items-center rounded-full p-0.5 transition-colors"
+              class="touch-area relative flex h-4 w-7 shrink-0 items-center rounded-full p-0.5 transition-colors"
               :class="guardrails[g.key] ? 'bg-primary' : 'bg-muted'"
               @click="guardrails[g.key] = !guardrails[g.key]"
             >
@@ -318,7 +318,7 @@ async function save() {
               role="switch"
               :aria-checked="memory.enabled"
               :aria-label="t('pipeline.memory')"
-              class="flex h-4 w-7 shrink-0 items-center rounded-full p-0.5 transition-colors"
+              class="touch-area relative flex h-4 w-7 shrink-0 items-center rounded-full p-0.5 transition-colors"
               :class="memory.enabled ? 'bg-primary' : 'bg-muted'"
               @click="setMemory({ enabled: !memory.enabled })"
             >
@@ -354,7 +354,7 @@ async function save() {
               :aria-checked="!!memory.wiki && memory.enabled"
               :aria-label="t('pipeline.wiki')"
               :disabled="!memory.enabled"
-              class="flex h-4 w-7 shrink-0 items-center rounded-full p-0.5 transition-colors disabled:cursor-not-allowed"
+              class="touch-area relative flex h-4 w-7 shrink-0 items-center rounded-full p-0.5 transition-colors disabled:cursor-not-allowed"
               :class="memory.wiki && memory.enabled ? 'bg-primary' : 'bg-muted'"
               @click="setMemory({ wiki: !memory.wiki })"
             >
@@ -402,6 +402,9 @@ async function save() {
 .field-label { @apply text-[11px] font-medium text-muted-foreground; }
 .field-hint { @apply text-[11px] leading-snug text-muted-foreground; }
 .row { @apply flex items-center gap-4 py-2.5; }
+/* On a phone a select goes under its label, as wide as the row */
+.row:has(select) { @apply max-sm:flex-col max-sm:items-stretch max-sm:gap-1.5; }
+.row:has(select) :deep(select) { @apply max-sm:w-full; }
 .row-text { @apply flex min-w-0 flex-1 flex-col gap-0.5; }
 .row-title { @apply text-[13px] font-medium; }
 .row-control { @apply flex shrink-0 items-center gap-1.5; }

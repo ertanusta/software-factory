@@ -26,7 +26,7 @@ async function toggle() {
       <button
         type="button" role="switch" :aria-checked="notificationsOn" :aria-label="t('notify.title')"
         :disabled="busy || !notificationsSupported || permission === 'denied'"
-        class="mt-0.5 flex h-4 w-7 shrink-0 items-center rounded-full p-0.5 transition-colors disabled:opacity-50"
+        class="touch-area relative mt-0.5 flex h-4 w-7 shrink-0 items-center rounded-full p-0.5 transition-colors disabled:opacity-50"
         :class="notificationsOn ? 'bg-primary' : 'bg-muted'" @click="toggle"
       >
         <span class="size-3 rounded-full bg-background shadow transition-transform" :class="notificationsOn && 'translate-x-3'" />

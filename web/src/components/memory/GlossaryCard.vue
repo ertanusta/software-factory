@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // Glossary: term / English / note / source; inline edit, add, delete
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import { Check, Pencil, Plus, Trash2, X } from 'lucide-vue-next'
 import { api, type MemoryTerm, type TermInput } from '@/api'
@@ -16,6 +16,8 @@ const terms = ref<MemoryTerm[] | null>(null)
 const editing = ref<number | 'new' | null>(null)
 const form = ref<TermInput>({ term: '', english: '', note: '' })
 const busy = ref(false)
+// null: the row of a new term
+const rows = computed(() => [...(editing.value === 'new' ? [null] : []), ...(terms.value ?? [])])
 
 async function load() {
   try {
@@ -85,29 +87,20 @@ async function doDelete() {
           </tr>
         </thead>
         <tbody class="divide-y">
-          <tr v-if="editing === 'new'">
-            <td class="px-3 py-1"><Input v-model="form.term" class="h-7 text-xs" maxlength="60" :aria-label="t('memory.glossary.term')" /></td>
-            <td class="px-2 py-1"><Input v-model="form.english" class="h-7 text-xs" maxlength="80" :aria-label="t('memory.glossary.english')" /></td>
-            <td class="px-2 py-1"><Input v-model="form.note" class="h-7 text-xs" maxlength="200" :aria-label="t('memory.glossary.note')" /></td>
-            <td />
-            <td class="px-2 py-1 text-right whitespace-nowrap">
-              <Button variant="ghost" size="icon" class="size-6" :disabled="busy || !form.term.trim() || !form.english.trim()" :aria-label="t('common.save')" @click="save"><Check class="size-3.5" /></Button>
-              <Button variant="ghost" size="icon" class="size-6" :aria-label="t('common.cancel')" @click="editing = null"><X class="size-3.5" /></Button>
-            </td>
-          </tr>
           <tr v-if="!terms.length && editing !== 'new'"><td colspan="5" class="px-3 py-3 text-muted-foreground">{{ t('memory.glossary.empty') }}</td></tr>
-          <tr v-for="x in terms" :key="x.id">
-            <template v-if="editing === x.id">
-              <td class="px-3 py-1"><Input v-model="form.term" class="h-7 text-xs" maxlength="60" :aria-label="t('memory.glossary.term')" /></td>
-              <td class="px-2 py-1"><Input v-model="form.english" class="h-7 text-xs" maxlength="80" :aria-label="t('memory.glossary.english')" /></td>
-              <td class="px-2 py-1"><Input v-model="form.note" class="h-7 text-xs" maxlength="200" :aria-label="t('memory.glossary.note')" /></td>
-              <td class="px-2 py-1 text-muted-foreground">{{ t(`memory.origins.${x.origin}`) }}</td>
-              <td class="px-2 py-1 text-right whitespace-nowrap">
-                <Button variant="ghost" size="icon" class="size-6" :disabled="busy || !form.term.trim() || !form.english.trim()" :aria-label="t('common.save')" @click="save"><Check class="size-3.5" /></Button>
-                <Button variant="ghost" size="icon" class="size-6" :aria-label="t('common.cancel')" @click="editing = null"><X class="size-3.5" /></Button>
-              </td>
-            </template>
-            <template v-else>
+          <tr v-for="x in rows" :key="x?.id ?? 'new'">
+            <td v-if="editing === (x?.id ?? 'new')" colspan="5" class="px-3 py-1.5">
+              <div class="grid items-center gap-1.5 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.5fr)_auto]">
+                <Input v-model="form.term" class="h-7 text-xs" maxlength="60" :placeholder="t('memory.glossary.term')" :aria-label="t('memory.glossary.term')" />
+                <Input v-model="form.english" class="h-7 text-xs" maxlength="80" :placeholder="t('memory.glossary.english')" :aria-label="t('memory.glossary.english')" />
+                <Input v-model="form.note" class="h-7 text-xs" maxlength="200" :placeholder="t('memory.glossary.note')" :aria-label="t('memory.glossary.note')" />
+                <span class="flex justify-end gap-1">
+                  <Button variant="ghost" size="icon" class="size-7" :disabled="busy || !form.term.trim() || !form.english.trim()" :aria-label="t('common.save')" @click="save"><Check class="size-3.5" /></Button>
+                  <Button variant="ghost" size="icon" class="size-7" :aria-label="t('common.cancel')" @click="editing = null"><X class="size-3.5" /></Button>
+                </span>
+              </div>
+            </td>
+            <template v-else-if="x">
               <td class="px-3 py-1.5 font-medium">{{ x.term }}</td>
               <td class="px-2 py-1.5" lang="en">{{ x.english }}</td>
               <td class="px-2 py-1.5 text-muted-foreground">{{ x.note }}</td>

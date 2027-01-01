@@ -177,7 +177,7 @@ async function save() {
             <label class="flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground" :title="t('slots.maxMinutesHint')" @click.stop>
               <span class="hidden md:inline">{{ t('slots.maxMinutes') }}</span>
               <Input
-                :model-value="s.maxMinutes ?? ''" type="number" min="1" max="1440" class="h-7 w-16 text-xs"
+                :model-value="s.maxMinutes ?? ''" type="number" min="1" max="1440" class="h-7 w-20 px-2 text-xs"
                 :placeholder="t('slots.unlimited')" :aria-label="t('slots.maxMinutes')" :aria-invalid="!maxOk(s.maxMinutes)"
                 @update:model-value="v => (s.maxMinutes = v === '' || v == null ? null : Number(v))"
               />

@@ -140,6 +140,17 @@
   }
 }
 
+input:placeholder-shown { text-overflow: ellipsis; }
+
+@media (pointer: coarse) {
+  /* Small controls react to touches around them; the element needs a position of its own */
+  .touch-area::after { content: ""; position: absolute; inset: -10px; }
+}
+@media (pointer: coarse) and (max-width: 1023px) {
+  /* iOS Safari zooms the page into fields with smaller text */
+  input, select, textarea { font-size: 16px !important; }
+}
+
 /* Step transitions: soft slide + fade */
 .step-enter-active,
 .step-leave-active {

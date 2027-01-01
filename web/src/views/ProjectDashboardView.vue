@@ -173,7 +173,7 @@ async function rerun() {
         </div>
       </section>
 
-      <div class="grid gap-3 lg:grid-cols-[minmax(0,1fr)_340px] 2xl:grid-cols-[minmax(0,1fr)_400px]">
+      <div class="grid gap-3 xl:grid-cols-[minmax(0,1fr)_340px] 2xl:grid-cols-[minmax(0,1fr)_400px]">
         <!-- Left: runs -->
         <div class="min-w-0 space-y-3">
           <ResourcePanel :project="project" />
@@ -196,13 +196,13 @@ async function rerun() {
           <section class="panel p-0">
             <h2 class="panel-title px-3 pt-3 sm:px-4">{{ t('dashboard.historyTitle') }}</h2>
             <div v-if="history.length" class="overflow-x-auto">
-              <table class="w-full min-w-[520px] text-[13px]">
+              <table class="w-full text-[13px] sm:min-w-[520px]">
                 <thead>
                   <tr class="border-y bg-muted/40 text-left text-[11px] text-muted-foreground">
                     <th class="px-3 py-1.5 font-medium sm:px-4">{{ t('dashboard.colProcess') }}</th>
                     <th class="px-2 py-1.5 font-medium">{{ t('dashboard.colStatus') }}</th>
-                    <th class="px-2 py-1.5 text-right font-medium">{{ t('dashboard.colDuration') }}</th>
-                    <th class="px-2 py-1.5 text-right font-medium">{{ t('dashboard.colTokens') }}</th>
+                    <th class="px-2 py-1.5 text-right font-medium max-sm:hidden">{{ t('dashboard.colDuration') }}</th>
+                    <th class="px-2 py-1.5 text-right font-medium max-sm:hidden">{{ t('dashboard.colTokens') }}</th>
                     <th class="px-2 py-1.5 text-right font-medium">{{ t('dashboard.colCost') }}</th>
                     <th class="px-3 py-1.5 text-right font-medium sm:px-4">{{ t('dashboard.colWhen') }}</th>
                   </tr>
@@ -219,8 +219,8 @@ async function rerun() {
                         {{ t(`dashboard.status.${r.status}`) }}
                       </span>
                     </td>
-                    <td class="px-2 py-2 text-right tabular-nums text-muted-foreground">{{ r.durationMs != null ? formatDuration(r.durationMs) : '—' }}</td>
-                    <td class="px-2 py-2 text-right tabular-nums text-muted-foreground">{{ runTokens(r) != null ? compactNumber(runTokens(r)!) : '—' }}</td>
+                    <td class="px-2 py-2 text-right tabular-nums text-muted-foreground max-sm:hidden">{{ r.durationMs != null ? formatDuration(r.durationMs) : '—' }}</td>
+                    <td class="px-2 py-2 text-right tabular-nums text-muted-foreground max-sm:hidden">{{ runTokens(r) != null ? compactNumber(runTokens(r)!) : '—' }}</td>
                     <td class="px-2 py-2 text-right tabular-nums">{{ formatCost(r.costUsd) }}</td>
                     <td class="px-3 py-2 text-right text-muted-foreground sm:px-4">{{ relativeTime(r.finishedAt ?? r.queuedAt) }}</td>
                   </tr>

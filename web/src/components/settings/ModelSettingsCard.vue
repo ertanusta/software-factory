@@ -81,8 +81,8 @@ async function save() {
     </div>
 
     <div class="overflow-x-auto">
-      <table class="w-full min-w-[720px] text-[13px]">
-        <thead>
+      <table class="w-full text-[13px] max-md:block md:min-w-[720px]">
+        <thead class="max-md:hidden">
           <tr class="border-b bg-muted/40 text-left text-[11px] text-muted-foreground">
             <th class="px-4 py-1.5 font-medium">{{ t('models.step') }}</th>
             <th class="px-2 py-1.5 font-medium">{{ t('models.model') }}</th>
@@ -90,34 +90,34 @@ async function save() {
             <th class="w-32 px-4 py-1.5 font-medium">{{ t('models.weight') }}</th>
           </tr>
         </thead>
-        <tbody class="divide-y">
-          <tr v-for="m in form" :key="m.step">
-            <td class="px-4 py-2">
+        <tbody class="divide-y max-md:block">
+          <tr v-for="m in form" :key="m.step" class="max-md:flex max-md:flex-col max-md:gap-1.5 max-md:px-4 max-md:py-2.5">
+            <td class="md:px-4 md:py-2">
               <p class="font-medium">{{ t(`models.steps.${m.step}`) }}</p>
               <p class="text-[11px] text-muted-foreground">{{ t(`models.stepHints.${m.step}`) }}</p>
             </td>
-            <td class="px-2 py-2">
+            <td class="md:px-2 md:py-2">
               <select
                 v-model="m.model"
-                class="h-7 w-40 rounded-md border bg-transparent px-2 text-[13px] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                class="h-7 w-full rounded-md md:w-40 border bg-transparent px-2 text-[13px] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
                 :aria-label="t('models.model')"
                 @change="m.effort = clampEffort(m.model, m.effort)"
               >
                 <ModelOptions :current="m.model" />
               </select>
             </td>
-            <td class="px-2 py-2">
+            <td class="md:px-2 md:py-2">
               <div class="inline-flex rounded-md border p-0.5" role="radiogroup" :aria-label="t('models.effort')">
                 <button
                   v-for="e in EFFORTS" :key="e" type="button" role="radio" :aria-checked="m.effort === e"
-                  class="h-6 rounded px-2 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-40"
+                  class="h-6 rounded px-2 text-xs whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-40"
                   :disabled="!effortsFor(m.model).includes(e)" :title="effortsFor(m.model).includes(e) ? undefined : t('models.effortUnsupported')"
                   :class="m.effort === e ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'"
                   @click="m.effort = e"
                 >{{ t(`models.efforts.${e}`) }}</button>
               </div>
             </td>
-            <td class="px-4 py-2">
+            <td class="px-4 py-2 max-md:hidden">
               <span class="block h-1.5 overflow-hidden rounded-full bg-muted">
                 <span
                   class="block h-full rounded-full transition-all"

@@ -128,19 +128,19 @@ const historySpan = computed(() => {
 
       <!-- Workspaces -->
       <div class="-mx-3 mt-3 overflow-x-auto border-t sm:-mx-4">
-        <table class="w-full min-w-[640px] text-[13px]">
+        <table class="w-full text-[13px] sm:min-w-[640px]">
           <thead>
             <tr class="border-b bg-muted/40 text-left text-[11px] text-muted-foreground">
               <th class="px-3 py-1.5 font-medium sm:px-4">{{ t('resources.workspace') }}</th>
               <th class="px-2 py-1.5 text-right font-medium">CPU</th>
               <th class="px-2 py-1.5 text-right font-medium">RAM</th>
               <th class="px-2 py-1.5 text-right font-medium">{{ t('resources.disk') }}</th>
-              <th class="px-2 py-1.5 font-medium">{{ t('resources.processes') }}</th>
+              <th class="px-2 py-1.5 font-medium max-sm:hidden">{{ t('resources.processes') }}</th>
             </tr>
           </thead>
           <tbody class="divide-y">
             <tr v-for="w in report.workspaces" :key="w.id" :class="!w.exists && 'text-muted-foreground'">
-              <td class="px-3 py-1.5 sm:px-4">
+              <td class="px-3 py-1.5 max-sm:w-full max-sm:max-w-0 sm:px-4">
                 <p class="flex items-center gap-1.5">
                   <span
                     class="grid size-5 shrink-0 place-items-center rounded font-mono text-[10px] font-semibold"
@@ -150,11 +150,12 @@ const historySpan = computed(() => {
                   <span v-if="w.port" class="font-mono text-[11px] text-muted-foreground">:{{ w.port }}</span>
                 </p>
                 <p class="truncate pl-6.5 font-mono text-[10px] text-muted-foreground" :title="w.path">{{ w.exists ? w.path : t('resources.notCreated') }}</p>
+                <p v-if="w.top.length" class="truncate pl-6.5 text-[10px] text-muted-foreground sm:hidden">{{ w.top.map(p => p.name).join(', ') }}</p>
               </td>
-              <td class="px-2 py-1.5 text-right font-mono tabular-nums">{{ w.usage.processes || w.usage.containers ? pct(w.usage.cpu) : '—' }}</td>
-              <td class="px-2 py-1.5 text-right font-mono tabular-nums">{{ w.usage.processes || w.usage.containers ? formatBytes(w.usage.mem) : '—' }}</td>
-              <td class="px-2 py-1.5 text-right font-mono tabular-nums">{{ !w.exists ? '—' : w.disk == null ? '…' : formatBytes(w.disk) }}</td>
-              <td class="max-w-0 px-2 py-1.5">
+              <td class="px-2 py-1.5 text-right font-mono whitespace-nowrap tabular-nums">{{ w.usage.processes || w.usage.containers ? pct(w.usage.cpu) : '—' }}</td>
+              <td class="px-2 py-1.5 text-right font-mono whitespace-nowrap tabular-nums">{{ w.usage.processes || w.usage.containers ? formatBytes(w.usage.mem) : '—' }}</td>
+              <td class="px-2 py-1.5 text-right font-mono whitespace-nowrap tabular-nums">{{ !w.exists ? '—' : w.disk == null ? '…' : formatBytes(w.disk) }}</td>
+              <td class="max-w-0 px-2 py-1.5 max-sm:hidden">
                 <p v-if="w.top.length" class="flex items-center gap-1 truncate text-[11px] text-muted-foreground">
                   <span v-for="p in w.top" :key="(p.pid ?? p.name) + p.name" class="inline-flex shrink-0 items-center gap-0.5 rounded bg-muted px-1 py-px" :title="`${p.name} · ${pct(p.cpu)} · ${formatBytes(p.mem)}`">
                     <Container v-if="p.container" class="size-3" />{{ p.name }}
