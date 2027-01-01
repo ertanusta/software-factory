@@ -14,7 +14,7 @@ use tokio::sync::RwLock;
 use crate::api::AppState;
 use crate::error::{ApiError, ApiResult};
 use crate::jobs::model::*;
-use crate::jobs::routes::{apply_action, pipeline_of};
+use crate::jobs::routes::pipeline_of;
 use crate::jobs::rules::{self, Action};
 
 /// spec / plan can be at most this many bytes
@@ -311,8 +311,39 @@ fn job_gone() -> ApiError {
     ApiError::not_found(agent_text!("İş bulunamadı", "Job not found"))
 }
 
-async fn load_job(s: &AppState, ctx: &AgentCtx) -> ApiResult<Job> {
-    s.jobs.get(&ctx.scope.project_id, &ctx.scope.job_id).await.ok_or_else(job_gone)
+/// The job as agents may see it. The handlers get a job only through `load_job`, `change` and `apply`, and
+/// all three return this type: it can be read like a `Job`, but the user's own notes are already gone and the
+/// full `Job` cannot be taken out of it.
+mod agent_job {
+    use super::{Job, Serialize};
+
+    #[derive(Serialize)]
+    #[serde(transparent)]
+    pub struct AgentJob(Job);
+
+    impl From<Job> for AgentJob {
+        fn from(mut job: Job) -> Self {
+            job.user_notes.clear();
+            Self(job)
+        }
+    }
+
+    impl std::ops::Deref for AgentJob {
+        type Target = Job;
+        fn deref(&self) -> &Job {
+            &self.0
+        }
+    }
+}
+use agent_job::AgentJob;
+
+async fn load_job(s: &AppState, ctx: &AgentCtx) -> ApiResult<AgentJob> {
+    s.jobs.get(&ctx.scope.project_id, &ctx.scope.job_id).await.map(AgentJob::from).ok_or_else(job_gone)
+}
+
+/// Applies a rule action to the agent's own job.
+async fn apply(s: &AppState, ctx: &AgentCtx, action: Action) -> ApiResult<AgentJob> {
+    crate::jobs::routes::apply_action(s, &ctx.scope.project_id, &ctx.scope.job_id, action).await.map(AgentJob::from)
 }
 
 /// `try_update` wrapper: 404 if the job does not exist, the rule's error if a rule rejects.
@@ -320,11 +351,11 @@ async fn change<T>(
     s: &AppState,
     ctx: &AgentCtx,
     f: impl FnOnce(&mut Job) -> Result<T, ApiError>,
-) -> ApiResult<(Job, T)> {
+) -> ApiResult<(AgentJob, T)> {
     match s.jobs.try_update(&ctx.scope.project_id, &ctx.scope.job_id, f).await? {
         None => Err(job_gone()),
         Some(Err(e)) => Err(e),
-        Some(Ok(v)) => Ok(v),
+        Some(Ok((job, v))) => Ok((job.into(), v)),
     }
 }
 
@@ -374,25 +405,19 @@ async fn status(State(s): State<AppState>, ctx: AgentCtx) -> ApiResult<Json<Agen
         tasks_done: j.tasks.iter().filter(|t| t.state == TaskState::Done).count(),
         tasks_total: j.tasks.len(),
         unanswered: j.questions.iter().filter(|q| q.answer.is_none()).count(),
-        key: j.key,
-        title: j.title,
+        key: j.key.clone(),
+        title: j.title.clone(),
         stage: j.stage,
         state: j.state,
         phase: j.phase,
-        note: j.note,
-        slot: j.slot,
-        branch: j.branch,
+        note: j.note.clone(),
+        slot: j.slot.clone(),
+        branch: j.branch.clone(),
     }))
 }
 
-/// The job as agents see it: without the user's own notes
-fn agent_view(mut job: Job) -> Json<Job> {
-    job.user_notes.clear();
-    Json(job)
-}
-
-async fn job(State(s): State<AppState>, ctx: AgentCtx) -> ApiResult<Json<Job>> {
-    load_job(&s, &ctx).await.map(agent_view)
+async fn job(State(s): State<AppState>, ctx: AgentCtx) -> ApiResult<Json<AgentJob>> {
+    load_job(&s, &ctx).await.map(Json)
 }
 
 #[derive(Deserialize)]
@@ -400,8 +425,8 @@ struct AskInput {
     questions: Vec<Question>,
 }
 
-async fn ask(State(s): State<AppState>, ctx: AgentCtx, Json(input): Json<AskInput>) -> ApiResult<Json<Job>> {
-    apply_action(&s, &ctx.scope.project_id, &ctx.scope.job_id, Action::Ask(input.questions)).await.map(agent_view)
+async fn ask(State(s): State<AppState>, ctx: AgentCtx, Json(input): Json<AskInput>) -> ApiResult<Json<AgentJob>> {
+    apply(&s, &ctx, Action::Ask(input.questions)).await.map(Json)
 }
 
 #[derive(Deserialize)]
@@ -435,7 +460,7 @@ async fn check_refs(s: &AppState, ctx: &AgentCtx, plan: &str, tool: &str) -> Api
     reject_problems("task", tool, problems)
 }
 
-async fn set_spec(State(s): State<AppState>, ctx: AgentCtx, Json(input): Json<SpecInput>) -> ApiResult<Json<Job>> {
+async fn set_spec(State(s): State<AppState>, ctx: AgentCtx, Json(input): Json<SpecInput>) -> ApiResult<Json<AgentJob>> {
     check_size(&input.markdown, "spec")?;
     reject_problems("spec", "spec_set", crate::jobs::lint::spec_problems(&input.markdown))?;
     let (job, ()) = change(&s, &ctx, |j| {
@@ -450,7 +475,7 @@ async fn set_spec(State(s): State<AppState>, ctx: AgentCtx, Json(input): Json<Sp
         Ok(())
     })
     .await?;
-    Ok(agent_view(job))
+    Ok(Json(job))
 }
 
 #[derive(Deserialize)]
@@ -552,7 +577,7 @@ async fn update_task(
 }
 
 async fn list_tasks(State(s): State<AppState>, ctx: AgentCtx) -> ApiResult<Json<Vec<Task>>> {
-    Ok(Json(load_job(&s, &ctx).await?.tasks))
+    Ok(Json(load_job(&s, &ctx).await?.tasks.clone()))
 }
 
 #[derive(Serialize)]
@@ -580,9 +605,9 @@ async fn wiki_read(State(s): State<AppState>, ctx: AgentCtx, UrlPath(slug): UrlP
 async fn show_task(State(s): State<AppState>, ctx: AgentCtx, UrlPath(key): UrlPath<String>) -> ApiResult<Json<TaskView>> {
     let j = load_job(&s, &ctx).await?;
     let found = if key.eq_ignore_ascii_case("current") {
-        j.tasks.into_iter().find(|t| t.state == TaskState::Active)
+        j.tasks.iter().find(|t| t.state == TaskState::Active).cloned()
     } else {
-        j.tasks.into_iter().find(|t| t.key.eq_ignore_ascii_case(&key))
+        j.tasks.iter().find(|t| t.key.eq_ignore_ascii_case(&key)).cloned()
     };
     let task = found.ok_or_else(|| task_not_found(&key))?;
     let mut wiki = vec![];
@@ -679,7 +704,7 @@ struct PhaseInput {
     phase: Phase,
 }
 
-async fn set_phase(State(s): State<AppState>, ctx: AgentCtx, Json(input): Json<PhaseInput>) -> ApiResult<Json<Job>> {
+async fn set_phase(State(s): State<AppState>, ctx: AgentCtx, Json(input): Json<PhaseInput>) -> ApiResult<Json<AgentJob>> {
     let pipeline = pipeline_of(&s, &ctx.scope.project_id).await?;
     let (job, ()) = change(&s, &ctx, |j| {
         rules::apply(j, Action::SetPhase(input.phase), &pipeline).map_err(ApiError::from)?;
@@ -687,7 +712,7 @@ async fn set_phase(State(s): State<AppState>, ctx: AgentCtx, Json(input): Json<P
         Ok(())
     })
     .await?;
-    Ok(agent_view(job))
+    Ok(Json(job))
 }
 
 #[derive(Deserialize)]
@@ -735,7 +760,7 @@ struct BlockInput {
 }
 
 /// An agent can only stop a running job (a second `block` must not write events/notes to a stopped job)
-async fn block(State(s): State<AppState>, ctx: AgentCtx, Json(input): Json<BlockInput>) -> ApiResult<Json<Job>> {
+async fn block(State(s): State<AppState>, ctx: AgentCtx, Json(input): Json<BlockInput>) -> ApiResult<Json<AgentJob>> {
     let pipeline = pipeline_of(&s, &ctx.scope.project_id).await?;
     let (job, ()) = change(&s, &ctx, |j| {
         if j.state != JobState::Running {
@@ -744,10 +769,10 @@ async fn block(State(s): State<AppState>, ctx: AgentCtx, Json(input): Json<Block
         rules::apply(j, Action::Block(input.reason), &pipeline).map_err(ApiError::from)
     })
     .await?;
-    Ok(agent_view(job))
+    Ok(Json(job))
 }
 
-async fn stage_done(State(s): State<AppState>, ctx: AgentCtx) -> ApiResult<Json<Job>> {
+async fn stage_done(State(s): State<AppState>, ctx: AgentCtx) -> ApiResult<Json<AgentJob>> {
     let j = load_job(&s, &ctx).await?;
     // A split job carries the whole spec but only some of the tasks: coverage is not checked
     let whole = j.split_from.is_none() && j.split_into.is_empty();
@@ -761,17 +786,17 @@ async fn stage_done(State(s): State<AppState>, ctx: AgentCtx) -> ApiResult<Json<
             )));
         }
     }
-    apply_action(&s, &ctx.scope.project_id, &ctx.scope.job_id, Action::StageDone).await.map(Json)
+    apply(&s, &ctx, Action::StageDone).await.map(Json)
 }
 
-async fn test_report(State(s): State<AppState>, ctx: AgentCtx, Json(input): Json<crate::jobs::gate::GateInput>) -> ApiResult<Json<Job>> {
+async fn test_report(State(s): State<AppState>, ctx: AgentCtx, Json(input): Json<crate::jobs::gate::GateInput>) -> ApiResult<Json<AgentJob>> {
     // An agent started in another stage (late) cannot write a Test report
     if ctx.scope.stage != Stage::Test {
         return Err(ApiError::conflict(agent_text!("Bu ajan Test aşamasında başlatılmadı", "This agent was not started in the Test stage")));
     }
-    let job = apply_action(&s, &ctx.scope.project_id, &ctx.scope.job_id, Action::GateReport(input)).await?;
+    let job = apply(&s, &ctx, Action::GateReport(input)).await?;
     s.orch.kick(&ctx.scope.project_id);
-    Ok(agent_view(job))
+    Ok(Json(job))
 }
 
 #[derive(Deserialize)]
@@ -782,7 +807,7 @@ struct NodeResultInput {
     failures: Vec<String>,
 }
 
-async fn node_result(State(s): State<AppState>, ctx: AgentCtx, Json(input): Json<NodeResultInput>) -> ApiResult<Json<Job>> {
+async fn node_result(State(s): State<AppState>, ctx: AgentCtx, Json(input): Json<NodeResultInput>) -> ApiResult<Json<AgentJob>> {
     let job = load_job(&s, &ctx).await?;
     let project = s.store.get(&ctx.scope.project_id).await.ok_or_else(|| ApiError::not_found(agent_text!("Proje bulunamadı", "Project not found")))?;
     let not_running = || ApiError::conflict(agent_text!("Bu zincir adımı şu an çalışmıyor", "This chain step is not running"));
@@ -813,9 +838,9 @@ async fn node_result(State(s): State<AppState>, ctx: AgentCtx, Json(input): Json
             gate.failures = problems;
         }
     }
-    let job = apply_action(&s, &ctx.scope.project_id, &ctx.scope.job_id, Action::NodeResult { node: node_id, input: gate }).await?;
+    let job = apply(&s, &ctx, Action::NodeResult { node: node_id, input: gate }).await?;
     s.orch.kick(&ctx.scope.project_id);
-    Ok(agent_view(job))
+    Ok(Json(job))
 }
 
 /// `git status --porcelain` output of the slot worktree; an error if there is no worktree or the repo
@@ -835,7 +860,7 @@ const DEFAULT_TEST_TIMEOUT_SECS: u64 = 900;
 /// The job's slot and project; 409 for a job without a slot.
 async fn slot_ctx(s: &AppState, ctx: &AgentCtx) -> ApiResult<(crate::model::Project, String)> {
     let job = load_job(s, ctx).await?;
-    let slot = ctx.scope.slot.clone().or(job.slot).ok_or_else(|| ApiError::conflict(agent_text!("Bu işin slotu yok", "This job has no slot")))?;
+    let slot = ctx.scope.slot.clone().or(job.slot.clone()).ok_or_else(|| ApiError::conflict(agent_text!("Bu işin slotu yok", "This job has no slot")))?;
     let project = s.store.get(&ctx.scope.project_id).await.ok_or_else(|| ApiError::not_found(agent_text!("Proje bulunamadı", "Project not found")))?;
     Ok((project, slot))
 }
@@ -1782,17 +1807,51 @@ b" }),
 
     const Q: &str = "csv export totals rounding";
 
+    /// Every agent endpoint that answers with a job or a part of it
     #[tokio::test]
     async fn agents_do_not_see_the_users_notes() {
-        let (app, s, _d) = test_app().await;
-        let (_, t) = mem_token(&s, true).await;
-        let jid = s.jobs.list("p1").await[0].id.clone();
-        s.jobs.update("p1", &jid, |j| j.user_notes = "private remark".into()).await.unwrap();
-        for uri in ["/api/agent/job", "/api/agent/status", "/api/agent/tasks"] {
-            let (st, v) = agent(&app, &t, "GET", uri, None).await;
-            assert!(st.is_success(), "{uri}");
-            assert!(!v.to_string().contains("private remark"), "{uri}");
+        const NOTES: &str = "private remark";
+        let clean = |uri: &str, (st, v): (StatusCode, Value)| {
+            assert!(st.is_success(), "{uri}: {v}");
+            assert!(!v.to_string().contains(NOTES), "{uri}: {v}");
+        };
+        let (app, s, d) = test_app().await;
+        let (id, _) = chain_setup(&s, d.path()).await;
+        let stages = [
+            (Stage::Analysis, "GET", "/api/agent/job", None),
+            (Stage::Analysis, "GET", "/api/agent/status", None),
+            (Stage::Analysis, "PUT", "/api/agent/spec", Some(json!({ "markdown": SPEC }))),
+            (Stage::Analysis, "POST", "/api/agent/ask", Some(json!({ "questions": [{ "question": "Which one?" }] }))),
+            (Stage::Analysis, "POST", "/api/agent/done", None),
+            (Stage::Development, "GET", "/api/agent/tasks", None),
+            (Stage::Development, "GET", "/api/agent/tasks/SF-1-1", None),
+            (Stage::Development, "POST", "/api/agent/tasks/next", None),
+            (Stage::Development, "POST", "/api/agent/phase", Some(json!({ "phase": "review" }))),
+            (Stage::Development, "POST", "/api/agent/note", Some(json!({ "text": "Reviewing" }))),
+            (Stage::Development, "POST", "/api/agent/handoff", Some(json!({ "markdown": "Half done" }))),
+            (Stage::Development, "POST", "/api/agent/block", Some(json!({ "reason": "stuck" }))),
+            (Stage::Test, "POST", "/api/agent/test-report", Some(json!({ "passed": true, "report": "r", "failures": [] }))),
+            (Stage::Chain, "POST", "/api/agent/node-result", Some(json!({ "passed": true, "summary": "ok", "failures": [] }))),
+        ];
+        for (stage, method, uri, body) in stages {
+            let set = |j: &mut Job| {
+                j.stage = stage;
+                j.state = JobState::Running;
+                j.user_notes = NOTES.into();
+                j.chain_node = (stage == Stage::Chain).then(|| "p".into());
+                j.questions.clear();
+                j.spec = Some(SPEC.into());
+            };
+            let job = s.jobs.update("p1", &id, set).await.unwrap().unwrap().0;
+            let t = s.tokens.issue(TokenScope::for_job("p1", &job, Some("a".into()))).await;
+            clean(uri, agent(&app, &t, method, uri, body).await);
         }
+        // `sf jobs --json` in an agent session: the panel's list, asked for with the agent's token
+        let job = s.jobs.get("p1", &id).await.unwrap();
+        assert_eq!(job.user_notes, NOTES, "the stored job keeps them");
+        let t = s.tokens.issue(TokenScope::for_job("p1", &job, None)).await;
+        clean("jobs", agent(&app, &t, "GET", "/api/projects/p1/jobs", None).await);
+        crate::slots::teardown::release(&s, "p1", "a").await.unwrap();
     }
 
     #[tokio::test]

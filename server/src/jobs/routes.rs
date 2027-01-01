@@ -117,9 +117,14 @@ fn check_notes(notes: String) -> ApiResult<String> {
     Ok(notes)
 }
 
-async fn list(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult<Json<Vec<Job>>> {
+/// The panel sends no bearer token; `sf jobs` in an agent session does, and agents do not get the user's notes
+async fn list(State(s): State<AppState>, UrlPath(id): UrlPath<String>, headers: axum::http::HeaderMap) -> ApiResult<Json<Vec<Job>>> {
     pipeline_of(&s, &id).await?;
-    Ok(Json(s.jobs.list(&id).await))
+    let mut jobs = s.jobs.list(&id).await;
+    if headers.contains_key(axum::http::header::AUTHORIZATION) {
+        jobs.iter_mut().for_each(|j| j.user_notes.clear());
+    }
+    Ok(Json(jobs))
 }
 
 #[derive(Deserialize)]
