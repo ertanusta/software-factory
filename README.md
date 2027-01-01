@@ -45,6 +45,8 @@ Pull requests are not opened until you add an **Open PR** step to the chain, in 
 - **Project wiki.** Finished jobs also keep one short page per area of the project:
   where it starts, which files matter, what must hold. Agents get the pages that match their task, so they
   search less. Turn it off in **Settings > Process**.
+- **Project documents.** The first analysis writes `.claude/PROJECT.md` for the agents. After five finished jobs
+  the overview offers to refresh it; a project can also do that by itself (**Settings > Process**, off by default).
 - **Semantic search (optional).** Two small local models find related notes even when the wording is
   different. They take about 750 MB and nothing leaves your machine. Install them from **General settings**.
   Without them, search uses file paths and keywords.

@@ -217,6 +217,8 @@ const en: typeof tr = {
     rerun: 'Re-analyze',
   },
   dashboard: {
+    docsOld: '{n} jobs have finished since the project was last analysed, so PROJECT.md may be out of date.',
+    docsRefresh: 'Refresh',
     running: 'Running',
     queued: 'Queued',
     cost: 'Cost',
@@ -723,6 +725,10 @@ const en: typeof tr = {
     memoryWindows: { always: 'Always (when idle)', offHours: 'Off-hours only (weekdays 18:00–08:00 and weekends)' },
     wiki: 'Project wiki',
     wikiHint: 'Keeps one short page per area of the project and gives agents the matching ones, so they search less.',
+    docRefresh: 'Refresh project documents automatically',
+    docRefreshHint: 'Analyses the project again after this many finished jobs, when nothing else is running. Each refresh uses tokens. It reads the project folder, so only jobs already merged there count.',
+    docRefreshJobs: 'jobs',
+    docRefreshRange: 'Enter a whole number from 1 to 50.',
     guardrails: {
       title: 'Agent guardrails',
       screenInput: 'Screen external comments',
