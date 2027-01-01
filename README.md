@@ -34,6 +34,8 @@ Pull requests are not opened until you add an **Open PR** step to the chain, in 
 
 ## What's in it
 
+- **Backlog and board.** Keep ideas as cards until you start them, or close them as done by hand. Analysis and
+  planning can be skipped per job.
 - **Parallel jobs.** Every job in development has its own worktree, called a slot. A project can have up to
   16 slots. Analysis and planning run two jobs at a time.
 - **Integrations.** GitHub, GitLab, Bitbucket, Azure DevOps, Jira and Trello.

@@ -1,6 +1,6 @@
 # Backlog and trackers: design
 
-Date: 2027-01-02. Status: waiting for approval.
+Date: 2027-01-02. Status: approved. Step 1 is done, steps 2 and 3 are open.
 
 ## Purpose
 
@@ -52,6 +52,18 @@ Title        Download orders as CSV
 - **Planning off:** the job gets one task, with the spec as its plan, and goes on to Development.
 - Both choices can be changed until the stage starts. Approval settings between stages stay as they are.
 - The defaults come from the project settings. Share is shown only if a tracker is connected.
+
+Decided while building step 1:
+
+- If an analysis ran and Planning is off, the two transitions are joined: one approval is asked if either of them
+  is manual. With Analysis off, the user's own Start is the approval of the request.
+- Turning a choice off while the job waits in that stage moves the job on at once. Planning can no longer be
+  turned off when there are tasks.
+- A job goes back to the Backlog only if nothing has run for it. Its generated spec and task are dropped and
+  written again at the next start. A job done by hand can only go back to the Backlog.
+- The API still starts a new job at once unless it is asked for the Backlog.
+- The notes are private to the user. Jobs are sent without them; they have their own endpoint, which takes only
+  requests from the UI.
 
 ## 3. Sharing with a tracker
 
