@@ -1,5 +1,8 @@
 import { reactive } from 'vue'
 import { api, type Job, type SlotView, type TranscriptItem, type Unmerged } from '@/api'
+import { toast } from 'vue-sonner'
+import { t } from '@/i18n'
+import { dropDraft } from '@/stores/drafts'
 import { forgetJob } from '@/stores/notify'
 
 /** Per-project job/slot state; kept current over SSE. Reset on switching projects. */
@@ -75,9 +78,19 @@ export function upsertJob(j: Job) {
   scheduleSlots()
 }
 
+/** A start that fails does so right after the answer: wait a moment before telling that it worked */
+export async function announceStart(jobId: string, okMsg: string) {
+  await new Promise(r => setTimeout(r, 400))
+  const j = jobsState.jobs.find(x => x.id === jobId)
+  if (j && (j.state === 'failed' || j.state === 'blocked')) toast.error(j.note.trim() || t(`jobs.states.${j.state}`))
+  else toast.success(okMsg)
+}
+
 export function removeJob(jobId: string) {
   jobsState.jobs = jobsState.jobs.filter(j => j.id !== jobId)
   delete jobsState.transcripts[jobId]
+  delete jobsState.unmerged[jobId]
+  dropDraft(jobId)
   forgetJob(jobId)
   scheduleSlots()
 }

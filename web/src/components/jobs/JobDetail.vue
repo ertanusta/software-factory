@@ -7,7 +7,8 @@ import { api, type Job, type JobMemory, type SlotView, type Stage } from '@/api'
 import { t } from '@/i18n'
 import { compactNumber, formatCost, relativeTime, sessionModelLabel } from '@/lib/format'
 import { byStage, byTask, totalTokens, type CostSum } from '@/lib/cost'
-import { jobsState, refreshSlots, upsertJob } from '@/stores/jobs'
+import { announceStart, jobsState, refreshSlots, upsertJob } from '@/stores/jobs'
+import { DraftConflict, hasDraft, saveFirst } from '@/stores/drafts'
 import { appState } from '@/stores/app'
 import { canRetryNode, canRework, visibleStages, untestedItems } from '@/lib/stages'
 import { analysisQuestions, answerTab, defaultTab, needsAnswer } from '@/lib/questions'
@@ -73,7 +74,7 @@ watch(() => [props.job.id, props.job.stage, memoryOn.value] as const, ([id], old
   loadMemory()
 }, { immediate: true })
 const showMemory = computed(() => memoryOn.value && (props.job.stage === 'done' || !!jobMemory.value?.notes.length || !!jobMemory.value?.used.length || !!jobMemory.value?.queue))
-const detailsTab = computed(() => ({ id: 'details', label: t('jobs.tabs.details'), badge: undefined }))
+const detailsTab = computed(() => ({ id: 'details', label: t('jobs.tabs.details'), badge: hasDraft(props.job.id) ? '!' : undefined }))
 const eventsTab = computed(() => ({ id: 'events', label: t('jobs.tabs.events'), badge: props.job.events.length || undefined }))
 const tabs = computed(() => card.value ? [detailsTab.value, eventsTab.value] : [
   ...(showAnalysis.value ? [{ id: 'analysis', label: t('jobs.tabs.analysis'), badge: needsAnswer(props.job) && answerTab(props.job) === 'analysis' ? '!' : undefined }] : []),
@@ -90,9 +91,9 @@ const tabs = computed(() => card.value ? [detailsTab.value, eventsTab.value] : [
 ])
 // A card has no chat or plan, whatever the address says
 const shownTab = computed(() => (card.value && tab.value !== 'events' ? 'details' : tab.value))
-// Started from the card: on to the tab where the work shows
+// Started from the card: on to the tab where the work shows, unless something is still unsaved (started elsewhere)
 watch(() => [props.job.id, card.value] as const, ([id, now], [oldId, before]) => {
-  if (id === oldId && before && !now && tab.value !== 'events') tab.value = defaultTab(props.job)
+  if (id === oldId && before && !now && tab.value !== 'events' && !hasDraft(id)) tab.value = defaultTab(props.job)
 })
 const toneClass = { ok: 'bg-success', warn: 'bg-warning', info: 'bg-primary', error: 'bg-destructive' } as const
 // Move menu: Test only if the setting is on / the project has test history (always if the job is in Test)
@@ -105,14 +106,17 @@ const moveLabel = (s: Stage) => (props.job.stage === 'backlog' && s === 'done' ?
 
 // ---------- actions ----------
 const busy = ref(false)
-async function run(fn: (pid: string) => Promise<Job>, okMsg?: string) {
+/** `step`: what is typed on the card is saved first */
+async function run(fn: (pid: string) => Promise<Job>, okMsg?: string, { step = true, starts = false } = {}) {
   const pid = jobsState.projectId
   if (!pid || busy.value) return
   busy.value = true
   try {
-    upsertJob(await fn(pid))
-    if (okMsg) toast.success(okMsg)
+    upsertJob(step ? await saveFirst(props.job, () => fn(pid)) : await fn(pid))
+    if (starts && okMsg) await announceStart(props.job.id, okMsg)
+    else if (okMsg) toast.success(okMsg)
   } catch (e) {
+    if (e instanceof DraftConflict) tab.value = 'details'
     toast.error((e as Error).message)
   } finally {
     busy.value = false
@@ -120,10 +124,10 @@ async function run(fn: (pid: string) => Promise<Job>, okMsg?: string) {
   }
 }
 const approve = () => run(pid => api.approveJob(pid, props.job.id), t('jobs.toast.approved'))
-const resume = () => run(pid => api.startJob(pid, props.job.id), t('jobs.toast.started'))
-const stop = () => run(pid => api.stopJob(pid, props.job.id), t('jobs.toast.stopped'))
+const resume = () => run(pid => api.startJob(pid, props.job.id), t('jobs.toast.started'), { starts: true })
+const stop = () => run(pid => api.stopJob(pid, props.job.id), t('jobs.toast.stopped'), { step: false })
 const rework = () => run(pid => api.reworkJob(pid, props.job.id), t('jobs.toast.reworked'))
-const retry = () => run(pid => api.startJob(pid, props.job.id), t('jobs.toast.retried'))
+const retry = () => run(pid => api.startJob(pid, props.job.id), t('jobs.toast.retried'), { starts: true })
 const moveTo = (stage: Stage) => run(pid => api.moveJob(pid, props.job.id, stage))
 
 const freeSlots = computed(() => jobsState.slots.filter(s => !s.lease))
@@ -255,8 +259,7 @@ const taskTone = { todo: 'text-muted-foreground', active: 'animate-pulse text-pr
     </div>
 
     <div class="min-h-0 flex-1">
-      <!-- Kept alive: what was typed survives a look at another tab -->
-      <KeepAlive :max="5"><CardPanel v-if="shownTab === 'details'" :key="job.id" :job="job" /></KeepAlive>
+      <CardPanel v-if="shownTab === 'details'" :key="job.id" :job="job" />
       <template v-if="shownTab !== 'details'">
       <AnalysisPanel v-if="tab === 'analysis' && showAnalysis" :key="job.id" :job="job" @open-chat="tab = 'chat'" />
       <ChatPanel v-else-if="tab === 'chat'" :key="job.id" :job="job" />

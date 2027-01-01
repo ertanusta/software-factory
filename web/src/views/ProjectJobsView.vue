@@ -9,7 +9,8 @@ import { Activity, Ban, Bot, Columns3, List, Play, Search, X, CircleCheck, Messa
 import { t } from '@/i18n'
 import { joinMeta, relativeTime } from '@/lib/format'
 import { api, type Job, type Stage } from '@/api'
-import { jobsState, openProject, upsertJob, refreshUnmerged } from '@/stores/jobs'
+import { announceStart, jobsState, openProject, upsertJob, refreshUnmerged } from '@/stores/jobs'
+import { DraftConflict, draftText, saveFirst } from '@/stores/drafts'
 import { appState } from '@/stores/app'
 import { visibleStages } from '@/lib/stages'
 import { allLabels, fold, matches, saveView, savedView, type JobsView } from '@/lib/board'
@@ -99,13 +100,15 @@ const newOpen = ref(false)
 
 // ---------- Backlog: start, close by hand, back ----------
 const moving = ref(new Set<string>())
-async function act(j: Job, fn: () => Promise<Job>, okMsg: string) {
+async function act(j: Job, fn: () => Promise<Job>, okMsg: string, starts = false) {
   if (moving.value.has(j.id)) return
   moving.value.add(j.id)
   try {
-    upsertJob(await fn())
-    toast.success(okMsg)
+    upsertJob(await saveFirst(j, fn))
+    if (starts) await announceStart(j.id, okMsg)
+    else toast.success(okMsg)
   } catch (e) {
+    if (e instanceof DraftConflict) select(j.id, 'details')
     toast.error((e as Error).message)
   } finally {
     moving.value.delete(j.id)
@@ -113,11 +116,11 @@ async function act(j: Job, fn: () => Promise<Job>, okMsg: string) {
 }
 function startCard(j: Job) {
   // Nothing written yet: open the card, that is where it is filled in
-  if (!j.requirement.text.trim()) {
+  if (!draftText(j)) {
     toast.error(t('jobs.card.needsRequest'))
     return select(j.id)
   }
-  return act(j, () => api.startJob(j.projectId, j.id), t('jobs.toast.begun'))
+  return act(j, () => api.startJob(j.projectId, j.id), t('jobs.toast.begun'), true)
 }
 const closeByHand = (j: Job) => act(j, () => api.moveJob(j.projectId, j.id, 'done'), t('jobs.toast.byHand'))
 const toBacklog = (j: Job) => act(j, () => api.moveJob(j.projectId, j.id, 'backlog'), t('jobs.toast.backlog'))

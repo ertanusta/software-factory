@@ -7,6 +7,7 @@ import { Bug, Check, ChevronDown, ChevronRight, Lightbulb, LoaderCircle, Pencil,
 import { api, type Job, type Question } from '@/api'
 import { t } from '@/i18n'
 import { jobsState, upsertJob } from '@/stores/jobs'
+import { saveFirst } from '@/stores/drafts'
 import { analysisQuestions } from '@/lib/questions'
 import { usageHolds } from '@/lib/usage'
 import { appState } from '@/stores/app'
@@ -99,7 +100,7 @@ async function approve() {
   if (!pid || busy.value) return
   busy.value = true
   try {
-    upsertJob(await api.approveJob(pid, props.job.id))
+    upsertJob(await saveFirst(props.job, () => api.approveJob(pid, props.job.id)))
     toast.success(t('jobs.toast.approved'))
   } catch (e) {
     toast.error((e as Error).message)
