@@ -535,6 +535,9 @@ pub fn approve(ctx: &AutoCtx, cmd: &str) -> Option<String> {
     if let Some(run) = read_only_git(ctx, cmd) {
         return Some(run);
     }
+    if let Some(run) = read_only_files(ctx, cmd) {
+        return Some(run);
+    }
     let orig: Vec<&str> = cmd.split_whitespace().collect();
     if has_parent_component(orig[0]) || program_name(orig[0]) == "git" {
         return None;
@@ -1020,10 +1023,27 @@ fn read_only_git(ctx: &AutoCtx, cmd: &str) -> Option<String> {
         _ => (ctx.repos.iter().find(|r| r.dir == slot)?, &words[1..]),
     };
     let sub = *rest.first()?;
-    if !matches!(sub, "status" | "diff" | "log") {
+    // The other reading commands only in a normal round
+    if !matches!(sub, "status" | "diff" | "log") && (ctx.tainted || !matches!(sub, "show" | "ls-files" | "check-ignore" | "rev-parse" | "branch")) {
         return None;
     }
     let args = &rest[1..];
+    // `show` prints content; the other new ones only names
+    if sub == "show" && args.iter().any(|w| w.split(':').any(may_hold_secrets)) {
+        return None;
+    }
+    if matches!(sub, "ls-files" | "check-ignore" | "rev-parse" | "branch") {
+        let known: &[&str] = match sub {
+            "ls-files" => &["-c", "-d", "-m", "-o", "-s", "--cached", "--deleted", "--modified", "--others", "--stage", "--exclude-standard", "--error-unmatch", "--full-name"],
+            "check-ignore" => &["-v", "-q", "-n", "--verbose", "--quiet", "--non-matching", "--no-index"],
+            "rev-parse" => &["--abbrev-ref", "--short", "--verify", "-q", "--quiet", "--show-toplevel", "--show-prefix", "--is-inside-work-tree"],
+            // Without this option it creates, renames or lists with a configured pager
+            _ => return (args == ["--show-current"]).then(|| safe_git(target, sub, args, None)),
+        };
+        let split = args.iter().position(|w| *w == "--").unwrap_or(args.len());
+        let ok = args[..split].iter().all(|w| known.contains(w) || (!w.starts_with('-') && inside(&target.dir, w))) && args[split..].iter().skip(1).all(|p| inside(&target.dir, p));
+        return ok.then(|| safe_git(target, sub, &args[..split], args.get(split + 1..)));
+    }
     let (opts, paths) = match args.iter().position(|w| *w == "--") {
         Some(i) => (&args[..i], Some(&args[i + 1..])),
         None => (args, None),
@@ -1060,6 +1080,91 @@ fn read_only_git(ctx: &AutoCtx, cmd: &str) -> Option<String> {
         return None;
     }
     Some(safe_git(target, sub, opts, paths))
+}
+
+/// Can the file hold a secret (by its name; lowercase compare): its content is shown to the agent only after
+/// the user allowed it. Git's own folder counts too.
+fn may_hold_secrets(path: &str) -> bool {
+    const ENDINGS: &[&str] = &[".env", ".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".kdbx", ".ppk", ".asc", ".gpg", ".tfstate", ".tfstate.backup", ".tfvars"];
+    const NAMES: &[&str] = &[".netrc", "_netrc", ".npmrc", ".yarnrc.yml", ".pypirc", ".pgpass", ".my.cnf", ".htpasswd", ".git-credentials", ".dockercfg", ".dockerconfigjson", "auth.json", "settings.local.json", "kubeconfig"];
+    const FOLDERS: &[&str] = &[".git", ".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure", ".gcloud", ".softwarefactory"];
+    let l = path.to_ascii_lowercase();
+    let parts: Vec<&str> = l.split('/').filter(|c| !c.is_empty()).collect();
+    let name = parts.last().copied().unwrap_or("");
+    // `secrets.yml` holds values, `secrets.rs` holds code
+    let data = name.rsplit_once('.').is_none_or(|(stem, ext)| stem.is_empty() || ["json", "yml", "yaml", "toml", "ini", "txt", "conf", "cfg", "cnf", "properties", "xml", "csv", "enc", "bak", "old"].contains(&ext));
+    parts.iter().any(|c| FOLDERS.contains(c))
+        || name.starts_with(".env")
+        || name.starts_with("id_rsa") || name.starts_with("id_dsa") || name.starts_with("id_ecdsa") || name.starts_with("id_ed25519")
+        || NAMES.contains(&name)
+        || ENDINGS.iter().any(|e| name.ends_with(e))
+        || (data && ["secret", "credential", "password", "passwd", "token", "service-account", "service_account", "private"].iter().any(|k| name.contains(k)))
+}
+
+/// `ls`, `cat`, `head`, `tail`, `wc` and `pwd` in a normal round, with known options that only change the
+/// output. Every path is resolved (links followed) and must lead into the slot, to a plain file (`ls`: also a
+/// folder) that is not one for secrets. The command runs with the resolved paths, so neither the folder the
+/// shell is in nor a link decides what is read.
+fn read_only_files(ctx: &AutoCtx, cmd: &str) -> Option<String> {
+    if ctx.tainted {
+        return None;
+    }
+    let slot = ctx.slot_dir?;
+    let root = std::fs::canonicalize(slot).ok()?;
+    let words: Vec<&str> = cmd.split_whitespace().collect();
+    let (program, args) = words.split_first()?;
+    let letters = match *program {
+        "pwd" => return args.is_empty().then(|| cmd.to_string()),
+        // Not `-L`/`-H` (follow links)
+        "ls" => "alhA1RtrSFdpsin",
+        "cat" => "nbs",
+        "head" | "tail" => "qv",
+        "wc" => "lwcm",
+        _ => return None,
+    };
+    let counted = matches!(*program, "head" | "tail");
+    let number = |s: &str| !s.is_empty() && s.strip_prefix(['+', '-']).unwrap_or(s).chars().all(|c| c.is_ascii_digit());
+    let mut out = vec![program.to_string()];
+    let mut paths = vec![];
+    let mut i = 0;
+    while let Some(w) = args.get(i) {
+        if let Some(flags) = w.strip_prefix('-') {
+            // An option after a path, `--` and long options are left to the user
+            if !paths.is_empty() || flags.is_empty() {
+                return None;
+            }
+            let value = counted && matches!(*w, "-n" | "-c");
+            let ok = flags.chars().all(|c| letters.contains(c)) || (counted && (number(flags) || flags.strip_prefix(['n', 'c']).is_some_and(number))) || (value && args.get(i + 1).is_some_and(|n| number(n)));
+            if !ok {
+                return None;
+            }
+            out.push(w.to_string());
+            if value {
+                i += 1;
+                out.push(args[i].to_string());
+            }
+        } else {
+            paths.push(*w);
+        }
+        i += 1;
+    }
+    if paths.is_empty() {
+        // Without a file the others would wait for input
+        if *program != "ls" {
+            return None;
+        }
+        paths.push(".");
+    }
+    for p in paths {
+        let real = resolve_edit_path(slot, p)?;
+        let rel = real.strip_prefix(&root).ok()?.to_str()?;
+        let meta = std::fs::metadata(&real).ok()?;
+        if !(meta.is_file() || (*program == "ls" && meta.is_dir())) || may_hold_secrets(rel) || may_hold_secrets(p) {
+            return None;
+        }
+        out.push(shell_quote(real.to_str()?));
+    }
+    Some(out.join(" "))
 }
 
 /// Is the `--format=`/`--pretty=` value safe: a built-in format name (oneline, short, medium, full,
@@ -1125,10 +1230,12 @@ fn safe_git(t: &GitTarget, sub: &str, opts: &[&str], paths: Option<&[&str]>) -> 
     out.extend(config.chain(t.drivers.iter().cloned()).map(|a| shell_quote(&a)));
     out.push(sub.into());
     out.extend(opts.iter().map(|w| w.to_string()));
-    if sub != "status" {
+    if matches!(sub, "diff" | "log" | "show") {
         out.extend(["--no-ext-diff".into(), "--no-textconv".into()]);
     }
-    out.push("--ignore-submodules=all".into());
+    if matches!(sub, "status" | "diff" | "log" | "show") {
+        out.push("--ignore-submodules=all".into());
+    }
     if let Some(paths) = paths {
         out.push("--".into());
         out.extend(paths.iter().map(|w| w.to_string()));
@@ -2197,6 +2304,73 @@ mod tests {
         assert!(node_commands(&p, &j, &scope(Stage::Chain, Some("n1"), 1)).is_empty(), "old round");
         assert!(node_commands(&p, &j, &scope(Stage::Chain, Some("other"), 2)).is_empty());
         assert!(node_commands(&p, &j, &scope(Stage::Development, None, 2)).is_empty());
+    }
+
+    #[test]
+    fn files_that_may_hold_secrets() {
+        for p in [".env", "web/.env.local", "prod.env", ".ENV", "certs/server.pem", "a/id_rsa", "id_ed25519.pub", ".git/config", ".git", "x/.ssh/known_hosts", ".npmrc", "config/secrets.yml", "credentials", "api-token.txt", "db_password.json", "infra/prod.tfvars", ".claude/settings.local.json"] {
+            assert!(may_hold_secrets(p), "{p}");
+        }
+        for p in ["src/env.ts", "src/token.rs", "web/src/secrets.ts", "README.md", ".gitignore", "package.json", "tests/password_test.go", "docs/environment.md"] {
+            assert!(!may_hold_secrets(p), "{p}");
+        }
+    }
+
+    /// The request is answered at once with the command that runs, or it reaches the user (`None`)
+    async fn free(app: &axum::Router, s: &AppState, jid: &str, token: &str, cmd: &str) -> Option<String> {
+        match edit_request(app, s, jid, token, "Bash", json!({ "command": cmd })).await {
+            Err(v) => {
+                assert_eq!(v["behavior"], "allow", "{cmd}: {v}");
+                Some(v["updatedInput"]["command"].as_str().unwrap().to_string())
+            }
+            Ok(_) => None,
+        }
+    }
+
+    #[tokio::test]
+    async fn reading_commands_run_without_asking_in_a_normal_round() {
+        let (app, s, d, jid, token, wt) = tainted_dev(true).await;
+        std::fs::create_dir_all(wt.join("src")).unwrap();
+        std::fs::write(wt.join("src/a.txt"), "one\ntwo\n").unwrap();
+        for f in [".env", "secrets.yml"] {
+            std::fs::write(wt.join(f), "K=v").unwrap();
+        }
+        std::fs::write(d.path().join("outside.txt"), "x").unwrap();
+        std::os::unix::fs::symlink(d.path().join("outside.txt"), wt.join("link")).unwrap();
+        std::os::unix::fs::symlink(d.path(), wt.join("dirlink")).unwrap();
+        std::os::unix::fs::symlink(wt.join(".env"), wt.join("harmless.txt")).unwrap();
+        let free_cmds = [
+            "ls", "ls -la", "ls -la src", "cat src/a.txt", "cat -n src/a.txt package.json", "head -n 5 src/a.txt", "head -20 src/a.txt", "tail -n +2 src/a.txt", "wc -l src/a.txt", "pwd", "cat src/../src/a.txt",
+            "git check-ignore -v .env", "git ls-files", "git ls-files --others --exclude-standard src", "git show HEAD", "git show --stat HEAD", "git show HEAD:package.json", "git rev-parse HEAD", "git rev-parse --abbrev-ref HEAD", "git branch --show-current", "git status --short",
+        ];
+        // tainted round: as before, only status, diff and log
+        for c in free_cmds {
+            assert_eq!(free(&app, &s, &jid, &token, c).await.is_some(), c.starts_with("git status"), "tainted: {c}");
+        }
+        s.jobs.update("p1", &jid, |j| j.taint = None).await.unwrap();
+        for c in free_cmds {
+            let run = free(&app, &s, &jid, &token, c).await.unwrap_or_else(|| panic!("asked: {c}"));
+            // what was approved also works
+            let out = std::process::Command::new("sh").args(["-c", &run]).current_dir(&wt).output().unwrap();
+            assert!(out.status.success() || c.contains("check-ignore"), "{c} -> {run}: {}", String::from_utf8_lossy(&out.stderr));
+        }
+        // the paths are resolved, so the folder the shell is in does not matter
+        let real = std::fs::canonicalize(wt.join("src/a.txt")).unwrap();
+        assert_eq!(free(&app, &s, &jid, &token, "cat src/a.txt").await.unwrap(), format!("cat {}", real.display()));
+        let main = d.path().join("repo/package.json").display().to_string();
+        for c in [
+            // secrets, by name, through a link and in git
+            "cat .env", "head -1 .env", "cat secrets.yml", "cat .git", "cat harmless.txt", "git show HEAD:.env", "git show HEAD:config/secrets.yml", "git show HEAD -- .env",
+            // outside the slot
+            "cat link", "ls dirlink", "cat dirlink/outside.txt", "cat ../../package.json", "cat /etc/hosts", "ls /", "ls ..", "ls ~", &format!("cat {main}"), "git show HEAD:../x", "git ls-files ../..", "git -C .. show HEAD",
+            // options that follow links, wait, write or run something, or are not known
+            "ls -L src", "ls --hyperlink src", "tail -f src/a.txt", "cat", "wc", "cat -", "cat src", "cat missing.txt", "wc --files0-from=src/a.txt", "git show --output=x HEAD", "git show --ext-diff HEAD", "git show --textconv HEAD", "git show --show-signature HEAD",
+            "git branch", "git branch new", "git branch --show-current x", "git branch -D main", "git ls-files --with-tree=x", "git ls-files -X x", "git rev-parse --parseopt", "git rev-parse --git-path hooks", "git check-ignore --stdin",
+            // not a simple command, or another program
+            "cat src/a.txt | sh", "cat src/a.txt > b", "cat $(ls)", "ls; rm x", "ls && ls", "cat src/*", "cat 'src/a.txt'", "/bin/cat src/a.txt", "./ls", "less src/a.txt", "FOO=1 ls",
+        ] {
+            assert!(free(&app, &s, &jid, &token, c).await.is_none(), "{c}");
+        }
     }
 
     #[test]
