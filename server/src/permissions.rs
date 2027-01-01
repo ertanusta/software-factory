@@ -1615,6 +1615,40 @@ fn inside_slot(slot_dir: Option<&std::path::Path>, resolved: &std::path::Path) -
     slot_dir.and_then(|d| std::fs::canonicalize(d).ok()).is_some_and(|d| resolved.starts_with(d))
 }
 
+/// Is the edit target one of the files SF copies into the slot (`workspace::SF_FILES`), by its name or by
+/// where a link leads to. A file with such a path that the repository tracks belongs to the project and is
+/// not one of them; if that cannot be read, it counts as SF's copy.
+async fn is_sf_copy(project: &Project, slot: &str, slot_dir: &std::path::Path, raw: &str, resolved: &std::path::Path) -> bool {
+    let Ok(root) = std::fs::canonicalize(slot_dir) else { return false };
+    let lexical = normalize(slot_dir, raw);
+    let named = lexical.as_deref().and_then(|p| p.strip_prefix(slot_dir).or_else(|_| p.strip_prefix(&root)).ok());
+    let mut rels: Vec<&str> = [named, resolved.strip_prefix(&root).ok()].into_iter().flatten().filter_map(|p| p.to_str()).collect();
+    // The file system may ignore case: `.claude/project.md` is the same file there
+    rels.retain(|r| crate::workspace::SF_FILES.iter().any(|s| if s.ends_with('/') { r.get(..s.len()).is_some_and(|h| h.eq_ignore_ascii_case(s)) } else { r.eq_ignore_ascii_case(s) }));
+    rels.dedup();
+    if rels.is_empty() {
+        return false;
+    }
+    let repos = verified_repos(project, slot).await;
+    for rel in rels {
+        let file = root.join(rel);
+        // The innermost repo that holds the file
+        let repo = repos.iter().filter_map(|t| Some((t, std::fs::canonicalize(&t.dir).ok()?))).filter(|(_, d)| file.starts_with(d)).max_by_key(|(_, d)| d.as_os_str().len());
+        let tracked = match repo.as_ref().and_then(|(t, d)| Some((t, file.strip_prefix(d).ok()?.to_str()?))) {
+            // The commit, not the index: an agent's `git add` does not make the copy a project file
+            Some((t, path)) => {
+                let args = ["--literal-pathspecs", "ls-tree", "--full-tree", "--name-only", "HEAD", "--", path].map(String::from);
+                pinned_git(t, &args).await.is_some_and(|(code, out)| code == 0 && !out.is_empty())
+            }
+            None => false,
+        };
+        if !tracked {
+            return true;
+        }
+    }
+    false
+}
+
 #[derive(Deserialize)]
 struct PromptInput {
     tool_name: String,
@@ -1729,6 +1763,14 @@ async fn prompt(State(s): State<AppState>, ctx: AgentCtx, Json(inp): Json<Prompt
     if outside_slot && project.pipeline.guardrails.contain_tainted && job.as_ref().is_some_and(job_is_tainted) {
         return Ok(Json(deny(
             "Editing files outside the slot worktree is not allowed in a round opened by external feedback. Only change files inside your working directory.",
+        )));
+    }
+    // SF's own files in the slot are copies: an edit would be lost with the slot, so the user is not asked
+    if let (Some(raw), Some(resolved), Some(slot), Some(dir)) = (&edit_raw, &edit_path, &slot, &slot_dir)
+        && is_sf_copy(&project, slot, dir, raw, resolved).await
+    {
+        return Ok(Json(deny(
+            "This file is a read-only copy that Software Factory keeps up to date outside the job. An edit here would be lost. Leave it as it is and go on with your task.",
         )));
     }
     if is_bash {
@@ -3046,6 +3088,56 @@ mod tests {
         assert!(s.jobs.get("p1", &jid).await.unwrap().permissions.is_empty());
         let r = edit_request(&app, &s, &jid, &token, "Edit", json!({ "file_path": wt.join("a.txt"), "old_string": "a", "new_string": "b" })).await.unwrap();
         assert!(!r.outside_slot && r.tainted);
+    }
+
+    #[tokio::test]
+    async fn sf_copies_are_read_only_without_asking() {
+        let (app, s, d, jid, token, wt) = tainted_dev(false).await;
+        std::fs::create_dir_all(wt.join(".claude/subprojects")).unwrap();
+        std::fs::write(wt.join(".claude/PROJECT.md"), "# copy\n").unwrap();
+        std::fs::create_dir_all(wt.join("src")).unwrap();
+        std::os::unix::fs::symlink(wt.join(".claude"), wt.join("link")).unwrap();
+        let canon = std::fs::canonicalize(&wt).unwrap();
+        let edit = |p: std::path::PathBuf| json!({ "file_path": p, "old_string": "a", "new_string": "b" });
+        for path in [
+            ".claude/PROJECT.md".into(),
+            "src/../.claude/PROJECT.md".into(),
+            wt.join(".claude/PROJECT.md"),
+            canon.join("src/../.claude/PROJECT.md"),
+            "link/PROJECT.md".into(),
+            ".claude/subprojects/new.md".into(),
+            ".claude/agents/sf-reviewer.md".into(),
+        ] {
+            let v = edit_request(&app, &s, &jid, &token, "Edit", edit(path.clone())).await.unwrap_err();
+            assert!(v["behavior"] == "deny" && v["message"].as_str().unwrap().contains("read-only copy"), "{path:?}: {v}");
+        }
+        let job = s.jobs.get("p1", &jid).await.unwrap();
+        assert!(job.permissions.is_empty() && job.events.iter().all(|e| !e.text.contains("PROJECT.md")), "the user never sees it");
+        // the project's own files next to them, and the same name elsewhere, are asked as before
+        for path in [".claude/skills/own/SKILL.md", ".claude/PROJECT.md.bak", "docs/.claude/PROJECT.md"] {
+            edit_request(&app, &s, &jid, &token, "Edit", edit(path.into())).await.unwrap();
+        }
+        // adding it to the index does not make it the project's file
+        crate::git::git_out_blocking(&wt, &["add", "-f", ".claude/PROJECT.md"]).unwrap();
+        assert!(edit_request(&app, &s, &jid, &token, "Write", edit(".claude/PROJECT.md".into())).await.is_err());
+        // outside the slot nothing changes: asked with the mark
+        let main = d.path().join("repo/.claude/PROJECT.md");
+        assert!(edit_request(&app, &s, &jid, &token, "Edit", edit(main)).await.unwrap().outside_slot);
+    }
+
+    #[tokio::test]
+    async fn a_tracked_project_doc_stays_editable() {
+        let (app, s, _d, jid, token, wt) = tainted_dev(false).await;
+        std::fs::create_dir_all(wt.join(".claude")).unwrap();
+        std::fs::write(wt.join(".claude/PROJECT.md"), "# ours\n").unwrap();
+        crate::git::git_out_blocking(&wt, &["add", "-f", ".claude/PROJECT.md"]).unwrap();
+        crate::git::git_out_blocking(&wt, &["-c", "user.name=T", "-c", "user.email=t@e.com", "commit", "-q", "-m", "doc"]).unwrap();
+        for path in [".claude/PROJECT.md".into(), wt.join(".claude/PROJECT.md")] {
+            let r = edit_request(&app, &s, &jid, &token, "Edit", json!({ "file_path": path, "old_string": "a", "new_string": "b" })).await.unwrap();
+            assert!(!r.outside_slot && r.command.contains(".claude/PROJECT.md"), "{}", r.command);
+        }
+        // the other files are still SF's copies
+        assert!(edit_request(&app, &s, &jid, &token, "Write", json!({ "file_path": ".claude/subprojects/api.md", "content": "x" })).await.is_err());
     }
 
     /// Waits for the edit request, runs `before` and gives `decision`; (record, response the agent got)
