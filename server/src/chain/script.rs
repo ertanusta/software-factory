@@ -194,7 +194,7 @@ mod tests {
         let (mut p, mut j) = setup(d.path()).await;
         let wt = p.slots.slot_path(&p, "a");
         let head = crate::git::git_out_blocking(&wt, &["rev-parse", "HEAD"]).unwrap();
-        j.taint = Some(crate::guardrails::model::Taint {
+        j.taint = Some(crate::guardrails::model::Taint { trusted_only: false,
             since: chrono::Utc::now(),
             wait_node: "w".into(),
             bases: vec![crate::jobs::model::BranchBase { repo: ".".into(), sha: head }],

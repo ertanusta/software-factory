@@ -294,7 +294,7 @@ mod tests {
         s.jobs
             .update("p1", &job.id, |j| {
                 j.slot = Some(lease.slot_id.clone());
-                j.taint = Some(crate::guardrails::model::Taint {
+                j.taint = Some(crate::guardrails::model::Taint { trusted_only: false,
                     since: chrono::Utc::now(),
                     wait_node: "w".into(),
                     bases: vec![crate::jobs::model::BranchBase { repo: ".".into(), sha: head }],
@@ -499,7 +499,7 @@ mod tests {
         let lease = crate::slots::routes::assign(&s, "p1", &job.id, None).await.unwrap();
         assert_eq!(lease.tainted, Some(false), "clean job: clean lease");
         // job entering a tainted round (action by rule): the lease is marked tainted
-        s.jobs.update("p1", &job.id, |j| j.taint = Some(crate::guardrails::model::Taint { since: chrono::Utc::now(), wait_node: "w".into(), bases: vec![], snapshot: None, reestablished: false, session_started: false })).await.unwrap();
+        s.jobs.update("p1", &job.id, |j| j.taint = Some(crate::guardrails::model::Taint { since: chrono::Utc::now(), wait_node: "w".into(), bases: vec![], snapshot: None, trusted_only: false, reestablished: false, session_started: false })).await.unwrap();
         let _ = crate::jobs::routes::apply_action(&s, "p1", &job.id, crate::jobs::rules::Action::Block("x".into())).await;
         assert_eq!(s.leases.get("p1", &lease.slot_id).await.unwrap().tainted, Some(true));
         // the round ends clean: the mark is lifted
@@ -508,7 +508,7 @@ mod tests {
         assert_eq!(s.leases.get("p1", &lease.slot_id).await.unwrap().tainted, Some(false));
         // a new lease given to a tainted job is tainted from the start
         let job2 = s.jobs.create("p1", "SF", |j| j.title = "y".into()).await.unwrap();
-        s.jobs.update("p1", &job2.id, |j| j.taint = Some(crate::guardrails::model::Taint { since: chrono::Utc::now(), wait_node: "w".into(), bases: vec![], snapshot: None, reestablished: true, session_started: false })).await.unwrap();
+        s.jobs.update("p1", &job2.id, |j| j.taint = Some(crate::guardrails::model::Taint { since: chrono::Utc::now(), wait_node: "w".into(), bases: vec![], snapshot: None, trusted_only: false, reestablished: true, session_started: false })).await.unwrap();
         let l2 = crate::slots::routes::assign(&s, "p1", &job2.id, None).await.unwrap();
         assert_eq!(l2.tainted, Some(true));
     }

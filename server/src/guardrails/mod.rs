@@ -342,7 +342,7 @@ mod tests {
         use crate::agent::prompts::AgentStage;
         let mut j = crate::jobs::model::Job::new("p1", "SF-1".into());
         assert!(!tainted_session(&j, AgentStage::Development));
-        j.taint = Some(model::Taint { since: chrono::Utc::now(), wait_node: "w".into(), bases: vec![], snapshot: None, reestablished: false, session_started: false });
+        j.taint = Some(model::Taint { since: chrono::Utc::now(), wait_node: "w".into(), bases: vec![], snapshot: None, trusted_only: false, reestablished: false, session_started: false });
         for (stage, want) in [(AgentStage::Development, true), (AgentStage::Chain, true), (AgentStage::Test, true), (AgentStage::Planning, false), (AgentStage::Analysis, false)] {
             assert_eq!(tainted_session(&j, stage), want, "{stage:?}");
         }
@@ -388,7 +388,7 @@ mod tests {
         let mut p = crate::slots::testutil::git_project(d.path());
         crate::slots::worktree::prepare(&p, "a", "sf/sf-1", None).await.unwrap();
         let mut j = crate::jobs::model::Job::new("p1", "SF-1".into());
-        j.taint = Some(model::Taint { since: chrono::Utc::now(), wait_node: "w".into(), bases: vec![], snapshot: None, reestablished: false, session_started: false });
+        j.taint = Some(model::Taint { since: chrono::Utc::now(), wait_node: "w".into(), bases: vec![], snapshot: None, trusted_only: false, reestablished: false, session_started: false });
         assert!(slot_state(&p, &j, "a").await.is_err(), "no taint base and no branch base: changes unknown");
         // a slot folder configured outside the project also becomes an absolute forbidden root
         let (roots, _) = snapshot::deny_targets(&p, Some("a"));
@@ -427,7 +427,7 @@ mod tests {
         let p = crate::slots::testutil::git_project(d.path());
         crate::slots::worktree::prepare(&p, "a", "sf/sf-1", None).await.unwrap();
         let mut j = crate::jobs::model::Job::new("p1", "SF-1".into());
-        j.taint = Some(model::Taint { since: chrono::Utc::now(), wait_node: "w".into(), bases: vec![], snapshot: None, reestablished: false, session_started: false });
+        j.taint = Some(model::Taint { since: chrono::Utc::now(), wait_node: "w".into(), bases: vec![], snapshot: None, trusted_only: false, reestablished: false, session_started: false });
         assert_eq!(exec_allowed(&p, &j, Some("a")).await, ExecGate::Allow, "fresh round before any tainted session");
         j.taint.as_mut().unwrap().reestablished = true;
         assert_eq!(exec_allowed(&p, &j, Some("a")).await, ExecGate::NeedsHuman, "re-established taint: round start unknown");
@@ -441,7 +441,7 @@ mod tests {
         let round = vec![BranchBase { repo: ".".into(), sha: "r".repeat(40) }];
         j.branch_bases = fork.clone();
         assert_eq!(effective_bases(&j), &fork[..], "no taint: fork point");
-        j.taint = Some(model::Taint { since: chrono::Utc::now(), wait_node: "w".into(), bases: round.clone(), snapshot: None, reestablished: false, session_started: true });
+        j.taint = Some(model::Taint { since: chrono::Utc::now(), wait_node: "w".into(), bases: round.clone(), snapshot: None, trusted_only: false, reestablished: false, session_started: true });
         assert_eq!(effective_bases(&j), &round[..]);
         j.taint.as_mut().unwrap().reestablished = true;
         assert_eq!(effective_bases(&j), &fork[..], "re-established: whole branch");
@@ -453,7 +453,7 @@ mod tests {
         let p = crate::slots::testutil::git_project(d.path());
         crate::slots::worktree::prepare(&p, "a", "sf/sf-1", None).await.unwrap();
         let mut j = crate::jobs::model::Job::new("p1", "SF-1".into());
-        j.taint = Some(model::Taint { since: chrono::Utc::now(), wait_node: "w".into(), bases: vec![], snapshot: None, reestablished: false, session_started: true });
+        j.taint = Some(model::Taint { since: chrono::Utc::now(), wait_node: "w".into(), bases: vec![], snapshot: None, trusted_only: false, reestablished: false, session_started: true });
         assert_eq!(exec_allowed(&p, &j, Some("a")).await, ExecGate::NeedsHuman);
     }
 

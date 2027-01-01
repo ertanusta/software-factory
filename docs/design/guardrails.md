@@ -131,6 +131,21 @@ guardrails: {
 
 **When B is off:** none of this applies. `Task.tainted` is still set; it is used for visibility and memory.
 
+### Autonomous mode (`pipeline.autonomous`, off by default)
+
+With this project setting Software Factory answers for the user in Development, Test and the chain. Code: `server/src/autonomous/`.
+
+- **Permission requests** are approved once, at the point where the user would be asked. Nothing is added to the allowed commands, and what is refused without asking stays refused.
+- **Commands** pass only if the whole text can be read with certainty and every program, subcommand and option is on a list of everyday build, test and file tools (or starts with an entry of the project's own command list). Paths must stay in the slot after following links. Edits must be inside the slot and not in a file that steers builds, git or agents.
+- **`git push`** passes only as a plain push of the job's own branch to a remote that is already configured.
+- **Questions** are answered if every question of the round has a recommended option, at most 5 rounds per job and stage. Otherwise the whole round waits.
+- **Outside feedback:** a tainted round is covered only if every note came from a verified author and none was flagged, left unscreened by a failure or released from quarantine (`Taint.trusted_only`, missing in old records: not covered). The agent's own `git push` is asked in such a round; the chain pushes after the audit. Jobs that were linked to an external item are not covered.
+- **Always the user's:** approvals between stages, untested items of a test report, guardrail and quarantine decisions, usage limits, Wait nodes, script approvals and split proposals.
+- **Record:** each approval and answer is a job event and a note in the chat.
+- **Switch:** only `PUT /api/projects/{id}/autonomous` from the UI. Turning it on settles waiting requests that meet the rules; turning it off counts from the next request.
+
+**This is a filter, not a sandbox.** Project scripts, tests and build files run unread and can do anything the user account can. A script that publishes something is noticed only by its name.
+
 ## 8. Quota (always on)
 
 - **`maxFeedbackRounds`:** once the fix rounds that Wait opened on a job from external feedback reach this number, Wait no longer opens a fix.

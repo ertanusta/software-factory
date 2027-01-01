@@ -322,7 +322,7 @@ mod tests {
         g(&["-c", "user.name=T", "-c", "user.email=t@e.com", "commit", "-q", "-m", "tainted"]);
         let (_, job) = call(&app, "POST", "/api/projects/p1/jobs", Some(json!({ "title": "x" }))).await;
         let jid = job["id"].as_str().unwrap();
-        let taint = |bases: Vec<crate::jobs::model::BranchBase>| crate::guardrails::model::Taint { since: chrono::Utc::now(), wait_node: "w".into(), bases, snapshot: None, reestablished: false, session_started: false };
+        let taint = |bases: Vec<crate::jobs::model::BranchBase>| crate::guardrails::model::Taint { since: chrono::Utc::now(), wait_node: "w".into(), bases, snapshot: None, trusted_only: false, reestablished: false, session_started: false };
         let b = crate::jobs::model::BranchBase { repo: ".".into(), sha: base };
         s.jobs.update("p1", jid, |j| j.taint = Some(taint(vec![b.clone()]))).await.unwrap();
         let (st, v) = call(&app, "POST", "/api/projects/p1/slots/a/assign", Some(json!({ "jobId": jid }))).await;

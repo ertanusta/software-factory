@@ -432,6 +432,7 @@ async fn split(
                 j.stage = Stage::Development;
                 j.state = JobState::Waiting;
                 j.split_from = Some(source.key.clone());
+                j.imported = source.is_imported();
                 j.tasks = tasks
                     .iter()
                     .map(|t| Task {
@@ -557,6 +558,7 @@ async fn link_external(
         .jobs
         .update(&id, &job_id, |j| {
             j.external = Some(ext);
+            j.imported = true;
             j.push_event(tr!("Dış kayda bağlandı: {key} {title}", "Linked to external item: {key} {title}"), EventTone::Info);
         })
         .await?
@@ -570,6 +572,7 @@ async fn unlink_external(State(s): State<AppState>, UrlPath((id, job_id)): UrlPa
         .jobs
         .update(&id, &job_id, |j| {
             if j.external.take().is_some() {
+                j.imported = true;
                 j.push_event(tr!("Dış kayıt bağlantısı kaldırıldı", "External item unlinked"), EventTone::Info);
             }
         })
@@ -968,7 +971,7 @@ pub(crate) mod tests {
                     question: "?".into(),
                     why: String::new(),
                     options: vec![],
-                    multi: false,
+                    multi: false, auto: false,
                     answer: None,
                     stage: None,
                 });

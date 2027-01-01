@@ -426,7 +426,22 @@ struct AskInput {
 }
 
 async fn ask(State(s): State<AppState>, ctx: AgentCtx, Json(input): Json<AskInput>) -> ApiResult<Json<AgentJob>> {
-    apply(&s, &ctx, Action::Ask(input.questions)).await.map(Json)
+    let project = s.store.get(&ctx.scope.project_id).await.ok_or_else(crate::jobs::routes::project_not_found)?;
+    // In autonomous mode the answer is given in the same update, so the job never waits; it reaches the agent
+    // when its turn ends
+    let (job, answered) = change(&s, &ctx, |j| {
+        crate::jobs::rules::apply(j, Action::Ask(input.questions), &project.pipeline)?;
+        if !crate::permissions::scope_current(&ctx.scope, j) {
+            return Ok(vec![]);
+        }
+        Ok(crate::autonomous::answer(&project, j)?)
+    })
+    .await?;
+    if !answered.is_empty() {
+        crate::autonomous::note(&s, &ctx.scope.job_id, answered).await;
+        s.orch.answers_ready(&ctx.scope.job_id);
+    }
+    Ok(Json(job))
 }
 
 #[derive(Deserialize)]
@@ -1759,7 +1774,7 @@ b" }),
         let head = crate::git::git_out_blocking(&wt, &["rev-parse", "HEAD"]).unwrap();
         let base = crate::jobs::model::BranchBase { repo: ".".into(), sha: head };
         s.jobs
-            .update("p1", &jid, |j| j.taint = Some(crate::guardrails::model::Taint { since: chrono::Utc::now(), wait_node: "w".into(), bases: vec![base.clone()], snapshot: None, reestablished: false, session_started: false }))
+            .update("p1", &jid, |j| j.taint = Some(crate::guardrails::model::Taint { since: chrono::Utc::now(), wait_node: "w".into(), bases: vec![base.clone()], snapshot: None, trusted_only: false, reestablished: false, session_started: false }))
             .await
             .unwrap();
         // build files unchanged: runs

@@ -57,6 +57,8 @@ struct Live {
     released: bool,
     /// Hit the usage limit; a continue message will be sent when the limit resets
     limited: bool,
+    /// Autonomous mode answered the questions of the running turn: the answers are sent when it ends
+    answers_ready: bool,
     /// Task done, process closing: on exit the next task starts in a fresh session
     advance: bool,
     /// The user was told that this agent is silent; cleared when it writes again
@@ -439,6 +441,13 @@ impl Orchestrator {
 
     pub fn perm_resolve(&self, id: &str, d: crate::permissions::Decision) -> bool {
         self.0.perms.lock().unwrap().remove(id).is_some_and(|tx| tx.send(d).is_ok())
+    }
+
+    /// The open questions of the job's running turn have been answered (`autonomous::answer`)
+    pub fn answers_ready(&self, job_id: &str) {
+        if let Some(l) = self.0.live.lock().unwrap().get_mut(job_id) {
+            l.answers_ready = true;
+        }
     }
 
     pub fn perm_forget(&self, id: &str) {
@@ -1523,6 +1532,7 @@ impl Orchestrator {
                         stage,
                         project_id: project.id.clone(),
                         nudges: 0,
+                        answers_ready: false,
                         deadline: None,
                         closing: false,
                         killed: false,
@@ -1735,6 +1745,9 @@ impl Orchestrator {
                             l.advance = true;
                         }
                         self.close_agent(job_id).await;
+                    }
+                    JobState::Running if self.0.live.lock().unwrap().get_mut(job_id).is_some_and(|l| std::mem::take(&mut l.answers_ready)) => {
+                        self.deliver_answers(&project_id, job_id).await;
                     }
                     JobState::Running => {
                         let nudge = {
@@ -2909,6 +2922,19 @@ mod tests {
         assert_eq!(j.sessions.last().and_then(|s| s.task_key.as_deref()), Some("SF-1-2"));
     }
 
+    /// Answered while the agent's turn still runs: the answer reaches the same session when the turn ends
+    #[tokio::test]
+    async fn autonomous_answers_reach_the_agent() {
+        let h = harness_with("fresh", |_, p, _| p.pipeline.autonomous = true).await;
+        let id = fresh_job(&h, vec![tk("SF-1-1", "ask suggested", &[])]).await;
+        h.state.orch.start(h.state.clone());
+        let j = wait_for(&h, &id, "done", |j| j.state == JobState::Done).await;
+        assert!(j.questions.iter().all(|q| q.auto && q.answer.as_deref() == Some(&["b".to_string()])), "{:?}", j.questions);
+        let sent = std::fs::read_to_string(format!("{}.msgs", h.log.display())).unwrap();
+        assert!(sent.contains("options you recommended") && sent.contains("A: b"), "{sent}");
+        assert!(!j.events.iter().any(|e| e.tone == EventTone::Error));
+    }
+
     #[tokio::test]
     async fn stage_completes_when_last_task_done() {
         let h = harness_with("fresh", |_, p, _| p.pipeline.test_to_done = crate::jobs::model::Transition::Manual).await;
@@ -3822,7 +3848,7 @@ mod tests {
         crate::git::git_out_blocking(&proj, &["-c", "user.name=T", "-c", "user.email=t@e.com", "commit", "-q", "-m", "p"]).unwrap();
         h.state
             .jobs
-            .update("p1", &id, |j| j.taint = Some(crate::guardrails::model::Taint { since: chrono::Utc::now(), wait_node: "w".into(), bases: vec![crate::jobs::model::BranchBase { repo: ".".into(), sha: base.clone() }], snapshot: None, reestablished: false, session_started: false }))
+            .update("p1", &id, |j| j.taint = Some(crate::guardrails::model::Taint { since: chrono::Utc::now(), wait_node: "w".into(), bases: vec![crate::jobs::model::BranchBase { repo: ".".into(), sha: base.clone() }], snapshot: None, trusted_only: false, reestablished: false, session_started: false }))
             .await
             .unwrap();
         h.state.orch.start(h.state.clone());
@@ -4897,7 +4923,7 @@ mod tests {
         dev_job(j, Priority::Normal, "fix");
         j.tasks[0].fix = true;
         j.tasks[0].tainted = true;
-        j.taint = Some(crate::guardrails::model::Taint { since: chrono::Utc::now(), wait_node: "w".into(), bases: vec![], snapshot: None, reestablished: false, session_started: false });
+        j.taint = Some(crate::guardrails::model::Taint { since: chrono::Utc::now(), wait_node: "w".into(), bases: vec![], snapshot: None, trusted_only: false, reestablished: false, session_started: false });
     }
 
     /// The argument line of the single session and the `--disallowedTools` value
@@ -5229,7 +5255,7 @@ mod tests {
             .jobs
             .create("p1", "SF", |j| {
                 j.branch = Some("sf/sf-1".into());
-                j.taint = Some(crate::guardrails::model::Taint { since: chrono::Utc::now(), wait_node: "w".into(), bases: vec![], snapshot: None, reestablished: true, session_started: false });
+                j.taint = Some(crate::guardrails::model::Taint { since: chrono::Utc::now(), wait_node: "w".into(), bases: vec![], snapshot: None, trusted_only: false, reestablished: true, session_started: false });
             })
             .await
             .unwrap();
@@ -5244,7 +5270,7 @@ mod tests {
             .jobs
             .create("p1", "SF", |j| {
                 j.branch = Some("sf/none".into());
-                j.taint = Some(crate::guardrails::model::Taint { since: chrono::Utc::now(), wait_node: "w".into(), bases: vec![], snapshot: None, reestablished: false, session_started: false });
+                j.taint = Some(crate::guardrails::model::Taint { since: chrono::Utc::now(), wait_node: "w".into(), bases: vec![], snapshot: None, trusted_only: false, reestablished: false, session_started: false });
             })
             .await
             .unwrap();

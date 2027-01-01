@@ -60,6 +60,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/projects/{id}/analyze", post(analyze))
         .route("/api/projects/{id}/doc", get(get_doc))
         .route("/api/projects/{id}/unmerged", get(crate::unmerged::list))
+        .route("/api/projects/{id}/autonomous", axum::routing::put(crate::autonomous::switch))
         .route("/api/projects/{id}/doc-refresh", get(crate::doc_refresh::status))
         .route("/api/projects/{id}/claude", get(list_claude_files))
         .route("/api/projects/{id}/context-budget", get(context_budget))
@@ -324,7 +325,10 @@ async fn update_project(
                 p.agents = x;
             }
             if let Some(x) = pipeline {
+                // Changed only through its own endpoint, after the user has confirmed it
+                let autonomous = p.pipeline.autonomous;
                 p.pipeline = x;
+                p.pipeline.autonomous = autonomous;
             }
             if let Some(x) = repo_links {
                 p.repo_links = x;

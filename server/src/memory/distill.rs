@@ -734,7 +734,7 @@ mod tests {
         let id = done_job(&h, Some(vec!["README.md", "f.txt"])).await;
         h.state
             .jobs
-            .update("p1", &id, |j| j.taint = Some(crate::guardrails::model::Taint { since: Utc::now(), wait_node: String::new(), bases: vec![], snapshot: None, reestablished: false, session_started: false }))
+            .update("p1", &id, |j| j.taint = Some(crate::guardrails::model::Taint { since: Utc::now(), wait_node: String::new(), bases: vec![], snapshot: None, trusted_only: false, reestablished: false, session_started: false }))
             .await
             .unwrap();
         let Outcome::Done { .. } = run(&h.state, "p1", &id).await else { panic!() };
@@ -872,7 +872,7 @@ mod tests {
             ("clean", Box::new(|j| j.checks.push(mk("PR state: approved", vec![]))), false),
             ("feedback", Box::new(|j| j.checks.push(mk("PR state: x", vec![note.clone()]))), true),
             ("legacy", Box::new(|j| j.checks.push(mk("PR state: x\nExternal feedback:\n```\nm: y\n```", vec![]))), true),
-            ("taint", Box::new(|j| j.taint = Some(crate::guardrails::model::Taint { since: Utc::now(), wait_node: String::new(), bases: vec![], snapshot: None, reestablished: false, session_started: false })), true),
+            ("taint", Box::new(|j| j.taint = Some(crate::guardrails::model::Taint { since: Utc::now(), wait_node: String::new(), bases: vec![], snapshot: None, trusted_only: false, reestablished: false, session_started: false })), true),
         ];
         for (name, f, want) in cases {
             let (h, _fake) = harness(&[VALID]).await;

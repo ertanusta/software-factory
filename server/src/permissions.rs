@@ -192,7 +192,7 @@ fn runner_form(program: &str, rest: &[String]) -> bool {
 
 /// Program name of a word: file name, lowercase; a `-suffix` containing digits (`python3-intel64`) and
 /// trailing version digits/dots removed. Names with a digit-free suffix like `php-cs-fixer` stay as is.
-fn program_name(word: &str) -> String {
+pub(crate) fn program_name(word: &str) -> String {
     let base = word.rsplit('/').next().unwrap_or(word).to_ascii_lowercase();
     let base = match base.split_once('-') {
         Some((head, tail)) if !head.is_empty() && tail.chars().any(|c| c.is_ascii_digit()) => head.to_string(),
@@ -1830,9 +1830,30 @@ fn job_is_tainted(j: &crate::jobs::model::Job) -> bool {
 }
 
 /// Are the token's stage, chain node and fix round still the same as the job's (`TokenScope::for_job`)
-fn scope_current(scope: &crate::agent_api::TokenScope, j: &Job) -> bool {
+pub(crate) fn scope_current(scope: &crate::agent_api::TokenScope, j: &Job) -> bool {
     use crate::jobs::model::Stage;
     scope.stage == j.stage && scope.node == j.chain_node.clone().filter(|_| j.stage == Stage::Chain) && scope.round == j.fix_rounds
+}
+
+/// Records an approval given by autonomous mode: an event on the job and a note in the chat. Without the
+/// record there is no approval.
+async fn approved_automatically(s: &AppState, scope: &crate::agent_api::TokenScope, request: Option<&str>, command: &str) -> ApiResult<()> {
+    let text = crate::autonomous::approved_text(command);
+    let waiting = |j: &Job| request.is_none_or(|id| j.permissions.iter().any(|p| p.id == id));
+    s.jobs
+        .try_update(&scope.project_id, &scope.job_id, |j| {
+            if !waiting(j) {
+                return Err(());
+            }
+            j.permissions.retain(|p| Some(p.id.as_str()) != request);
+            j.push_event(text.clone(), EventTone::Info);
+            Ok(())
+        })
+        .await?
+        .and_then(Result::ok)
+        .ok_or_else(|| ApiError::not_found("permission request"))?;
+    crate::autonomous::note(s, &scope.job_id, vec![text]).await;
+    Ok(())
 }
 
 /// `sf mcp permission` lands here; the response is in the `{behavior, …}` form Claude Code expects.
@@ -1922,6 +1943,45 @@ async fn prompt(State(s): State<AppState>, ctx: AgentCtx, Json(inp): Json<Prompt
             return Ok(Json(allow(&input)));
         }
     }
+    let shown_edit = |p: &std::path::Path| {
+        let mut rest = inp.input.clone();
+        if let Some(o) = rest.as_object_mut() {
+            o.remove("file_path");
+            o.remove("notebook_path");
+        }
+        // Path goes first and is never truncated; the content preview is truncated separately
+        let marker = if outside_slot { "OUTSIDE SLOT: " } else { "" };
+        format!("{marker}{}\n{}", p.display(), truncate_marked(&rest.to_string()))
+    };
+    // The tool runs with the path that was judged. It may have changed in the meantime: it is resolved again,
+    // and denied if it differs or moved from inside the slot to outside.
+    let grant = || match (&edit_path, &edit_raw) {
+        (Some(shown), Some(raw)) => {
+            let now = resolve_edit_path(&edit_base, raw);
+            if now.as_ref() != Some(shown) || (!outside_slot && !now.as_ref().is_some_and(|p| inside_slot(slot_dir.as_deref(), p))) {
+                return deny("The file path resolved differently after the user's decision (a symlink or folder changed). The edit was not allowed; do not retry it this way.");
+            }
+            let mut input = inp.input.clone();
+            let key = if inp.tool_name == "NotebookEdit" { "notebook_path" } else { "file_path" };
+            match shown.to_str() {
+                Some(p) => {
+                    input[key] = Value::String(p.to_string());
+                    allow(&input)
+                }
+                None => deny("This file path is not valid UTF-8."),
+            }
+        }
+        _ => allow(&inp.input),
+    };
+    // Autonomous mode answers at the point where the user would be asked. Subscribed first, so that a switch
+    // between this check and the wait below is not missed.
+    let mut changes = s.store.events.subscribe();
+    let auto = crate::autonomous::Request { tool: &inp.tool_name, input: &inp.input, edit: edit_path.as_deref(), slot: slot.as_deref() };
+    let too_long = edit_path.is_none() && inp.input.to_string().chars().count() > MAX_COMMAND_CHARS;
+    if !stale && !outside_slot && !too_long && crate::autonomous::approves(&s, scope, &auto).await {
+        approved_automatically(&s, scope, None, edit_path.as_deref().map(shown_edit).as_deref().unwrap_or(&command)).await?;
+        return Ok(Json(grant()));
+    }
     // Nothing may be approved that was not shown: the text is never cut, a longer one is not asked at all
     let full = if is_bash { command.clone() } else { inp.input.to_string() };
     if edit_path.is_none() && full.chars().count() > MAX_COMMAND_CHARS {
@@ -1931,16 +1991,7 @@ async fn prompt(State(s): State<AppState>, ctx: AgentCtx, Json(inp): Json<Prompt
         id: uuid::Uuid::new_v4().simple().to_string()[..12].to_string(),
         tool: inp.tool_name.clone(),
         command: match &edit_path {
-            // Path goes first and is never truncated; the content preview is truncated separately
-            Some(p) => {
-                let mut rest = inp.input.clone();
-                if let Some(o) = rest.as_object_mut() {
-                    o.remove("file_path");
-                    o.remove("notebook_path");
-                }
-                let marker = if outside_slot { "OUTSIDE SLOT: " } else { "" };
-                format!("{marker}{}\n{}", p.display(), truncate_marked(&rest.to_string()))
-            }
+            Some(p) => shown_edit(p),
             None => full,
         },
         description: truncate(inp.input.get("description").and_then(Value::as_str).unwrap_or("")),
@@ -1971,29 +2022,36 @@ async fn prompt(State(s): State<AppState>, ctx: AgentCtx, Json(inp): Json<Prompt
         return Err(ApiError::not_found("job"));
     }
     let _pending = Pending { state: s.clone(), project_id: scope.project_id.clone(), job_id: scope.job_id.clone(), id: req.id.clone() };
-    let out = match tokio::time::timeout(perm_wait(project.pipeline.question_wait_minutes), rx).await {
-        // Edit: the path may have changed while waiting for the decision; it is resolved again, denied if it
-        // differs from what was shown or moved from inside the slot to outside; on approval the tool runs with
-        // the shown absolute path
-        Ok(Ok(Decision::Once | Decision::Always)) => match (&edit_path, &edit_raw) {
-            (Some(shown), Some(raw)) => {
-                let now = resolve_edit_path(&edit_base, raw);
-                if now.as_ref() != Some(shown) || (!outside_slot && !now.as_ref().is_some_and(|p| inside_slot(slot_dir.as_deref(), p))) {
-                    deny("The file path resolved differently after the user's decision (a symlink or folder changed). The edit was not allowed; do not retry it this way.")
-                } else {
-                    let mut input = inp.input.clone();
-                    let key = if inp.tool_name == "NotebookEdit" { "notebook_path" } else { "file_path" };
-                    match shown.to_str() {
-                        Some(p) => {
-                            input[key] = Value::String(p.to_string());
-                            allow(&input)
+    // The user's decision, or autonomous mode being switched on while the request waits
+    let decided = async {
+        let mut rx = rx;
+        loop {
+            tokio::select! {
+                biased;
+                d = &mut rx => return d,
+                ev = changes.recv() => {
+                    use tokio::sync::broadcast::error::RecvError;
+                    let look = match ev {
+                        Ok(p) => p.id == scope.project_id && p.pipeline.autonomous,
+                        Err(RecvError::Lagged(_)) => true,
+                        Err(RecvError::Closed) => return rx.await,
+                    };
+                    if look && !stale && !outside_slot && crate::autonomous::approves(&s, scope, &auto).await {
+                        // The user may have decided in this moment: then that counts
+                        if let Ok(d) = rx.try_recv() {
+                            return Ok(d);
                         }
-                        None => deny("This file path is not valid UTF-8."),
+                        // Fails if the user's decision has just taken the request off the job: it arrives on `rx`
+                        if approved_automatically(&s, scope, Some(&req.id), &req.command).await.is_ok() {
+                            return Ok(Decision::Once);
+                        }
                     }
                 }
             }
-            _ => allow(&inp.input),
-        },
+        }
+    };
+    let out = match tokio::time::timeout(perm_wait(project.pipeline.question_wait_minutes), decided).await {
+        Ok(Ok(Decision::Once | Decision::Always)) => grant(),
         Ok(Ok(Decision::Deny)) => deny("The user denied this command. Do not retry it. Find another way, or use `ask` / `block` if you cannot continue without it."),
         _ => deny("The user did not answer the permission request in time. Use `ask` or `block` if you cannot continue without this command."),
     };
@@ -2377,6 +2435,91 @@ mod tests {
         ] {
             assert!(free(&app, &s, &jid, &token, c).await.is_none(), "{c}");
         }
+    }
+
+    #[tokio::test]
+    async fn autonomous_mode_approves_once_and_leaves_the_rest_to_the_user() {
+        let (app, s, d, jid, token, wt) = tainted_dev(false).await;
+        let autonomous = async |on: bool| s.store.update("p1", |p| p.pipeline.autonomous = on).await.unwrap();
+        let bash = async |cmd: &str| edit_request(&app, &s, &jid, &token, "Bash", json!({ "command": cmd })).await;
+        let edit = async |path: String| edit_request(&app, &s, &jid, &token, "Edit", json!({ "file_path": path, "old_string": "a", "new_string": "b" })).await;
+        s.jobs.update("p1", &jid, |j| j.taint = None).await.unwrap();
+        std::fs::create_dir_all(wt.join("web")).unwrap();
+        assert!(bash("cd web && npm test").await.is_ok(), "asked while it is off");
+        autonomous(true).await;
+        let v = bash("cd web && npm test").await.unwrap_err();
+        assert_eq!((&v["behavior"], &v["updatedInput"]["command"]), (&json!("allow"), &json!("cd web && npm test")));
+        assert!(edit(wt.join("web/a.ts").display().to_string()).await.is_err());
+        // on the record and in the chat, and nothing was added to the allowed commands
+        let (j, p) = (s.jobs.get("p1", &jid).await.unwrap(), s.store.get("p1").await.unwrap());
+        assert!(j.events.iter().any(|e| e.text.contains("cd web && npm test")) && j.permissions.is_empty());
+        assert!(s.transcripts.read(&jid, 50).await.iter().any(|i| serde_json::to_string(i).unwrap().contains("cd web && npm test")));
+        assert_eq!(p.slots.agent_commands, "npm\npytest");
+        // still the user's: risky commands, edits of control files and outside the slot, other tools, no sandbox
+        for c in ["sudo ls", "curl http://localhost", "rm -rf ../x", "git push --force", "frobnicate"] {
+            assert!(bash(c).await.is_ok(), "{c}");
+        }
+        for f in [wt.join("package.json"), wt.join("web/Makefile"), wt.join(".mcp.json"), wt.join(".husky/pre-push"), d.path().join("outside.txt")] {
+            assert!(edit(f.display().to_string()).await.is_ok(), "{}", f.display());
+        }
+        assert!(edit_request(&app, &s, &jid, &token, "WebFetch", json!({ "url": "https://example.com" })).await.is_ok());
+        assert!(edit_request(&app, &s, &jid, &token, "Bash", json!({ "command": "echo a && ls", "dangerouslyDisableSandbox": true })).await.is_ok());
+        // refused without asking before: still refused
+        let v = bash("sf approve SF-1").await;
+        assert!(v.is_ok_and(|r| r.command.contains("sf")) || s.jobs.get("p1", &jid).await.unwrap().permissions.is_empty());
+        // rounds opened by feedback
+        let taint = |trusted_only| Some(crate::guardrails::model::Taint { since: Utc::now(), wait_node: "w".into(), bases: j.branch_bases.clone(), snapshot: None, trusted_only, reestablished: false, session_started: false });
+        s.jobs.update("p1", &jid, |j| j.taint = taint(false)).await.unwrap();
+        assert!(bash("cd web && npm test").await.is_ok(), "an unknown author");
+        s.jobs.update("p1", &jid, |j| j.taint = taint(true)).await.unwrap();
+        assert!(bash("cd web && npm test").await.is_err(), "verified authors only");
+        autonomous(false).await;
+        assert!(bash("cd web && npm test").await.is_ok(), "off again");
+    }
+
+    #[tokio::test]
+    async fn autonomous_push_of_the_own_branch() {
+        let (app, s, d, jid, token, wt) = tainted_dev(false).await;
+        let git = |args: &[&str]| crate::git::git_out_blocking(&wt, args).unwrap();
+        let bare = d.path().join("remote.git");
+        git(&["init", "-q", "--bare", bare.to_str().unwrap()]);
+        git(&["remote", "add", "origin", bare.to_str().unwrap()]);
+        s.store.update("p1", |p| p.pipeline.autonomous = true).await.unwrap();
+        let taint = s.jobs.get("p1", &jid).await.unwrap().taint.map(|t| crate::guardrails::model::Taint { trusted_only: true, ..t });
+        let asked = async |cmd: &str| edit_request(&app, &s, &jid, &token, "Bash", json!({ "command": cmd })).await.is_ok();
+        s.jobs.update("p1", &jid, |j| (j.taint, j.branch) = (None, Some("sf/sf-1".into()))).await.unwrap();
+        for (cmd, ask) in [("git push -u origin sf/sf-1", false), ("git push origin HEAD", false), ("git push -f origin sf/sf-1", true), ("git push origin HEAD:main", true), ("git push nowhere sf/sf-1", true), ("git push origin --tags", true)] {
+            assert_eq!(asked(cmd).await, ask, "{cmd}");
+        }
+        // after outside feedback the chain pushes, once the changes were audited
+        s.jobs.update("p1", &jid, |j| j.taint = taint).await.unwrap();
+        assert!(asked("git push origin sf/sf-1").await);
+    }
+
+    #[tokio::test]
+    async fn switching_autonomous_mode_on_settles_what_waits() {
+        let (app, s, _d, jid, token, _wt) = tainted_dev(false).await;
+        s.jobs.update("p1", &jid, |j| j.taint = None).await.unwrap();
+        let request = |cmd: &str| {
+            let (app, token, body) = (app.clone(), token.clone(), json!({ "tool_name": "Bash", "input": { "command": cmd } }));
+            tokio::spawn(async move { crate::agent_api::tests::agent(&app, &token, "POST", "/api/agent/permission", Some(body)).await.1 })
+        };
+        let (fine, risky) = (request("npm test && echo done"), request("sudo ls"));
+        for _ in 0..300 {
+            if s.jobs.get("p1", &jid).await.unwrap().permissions.len() == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let (st, _) = crate::jobs::routes::tests::call(&app, "PUT", "/api/projects/p1/autonomous", Some(json!({ "enabled": true }))).await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+        let v = tokio::time::timeout(Duration::from_secs(5), fine).await.unwrap().unwrap();
+        assert_eq!(v["behavior"], "allow", "{v}");
+        let left = s.jobs.get("p1", &jid).await.unwrap().permissions;
+        assert_eq!(left.iter().map(|p| p.command.as_str()).collect::<Vec<_>>(), ["sudo ls"]);
+        assert!(!risky.is_finished());
+        crate::jobs::routes::tests::call(&app, "POST", &format!("/api/projects/p1/jobs/{jid}/permission"), Some(json!({ "id": left[0].id, "decision": "deny" }))).await;
+        assert_eq!(risky.await.unwrap()["behavior"], "deny");
     }
 
     #[tokio::test]
@@ -2958,7 +3101,7 @@ mod tests {
         // tainted round: the old entry is skipped, the node command is still only for the current session
         s.jobs
             .update("p1", &jid, |j| {
-                j.taint = Some(crate::guardrails::model::Taint { since: Utc::now(), wait_node: "w".into(), bases: vec![base.clone()], snapshot: None, reestablished: false, session_started: false })
+                j.taint = Some(crate::guardrails::model::Taint { since: Utc::now(), wait_node: "w".into(), bases: vec![base.clone()], snapshot: None, trusted_only: false, reestablished: false, session_started: false })
             })
             .await
             .unwrap();
@@ -3084,7 +3227,7 @@ mod tests {
             j.stage = Stage::Development;
             j.slot = Some("a".into());
             j.branch_bases = vec![base.clone()];
-            j.taint = Some(crate::guardrails::model::Taint { since: Utc::now(), wait_node: "w".into(), bases: vec![base.clone()], snapshot: None, reestablished: false, session_started: false });
+            j.taint = Some(crate::guardrails::model::Taint { since: Utc::now(), wait_node: "w".into(), bases: vec![base.clone()], snapshot: None, trusted_only: false, reestablished: false, session_started: false });
         })
         .await;
         let job = s.jobs.get("p1", &jid).await.unwrap();

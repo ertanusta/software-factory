@@ -131,6 +131,9 @@ pub struct Question {
     pub multi: bool,
     #[serde(default)]
     pub answer: Option<Vec<String>>,
+    /// Answered by autonomous mode with the recommended options
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto: bool,
     /// Stage in which the question was asked (missing in old records → treated as analysis)
     #[serde(default)]
     pub stage: Option<Stage>,
@@ -355,6 +358,12 @@ pub struct Job {
     /// External record the job is linked to (Jira issue, GitHub issue …)
     #[serde(default)]
     pub external: Option<ExternalRef>,
+    /// Was linked to an external item at some point, so its text may come from there; stays after unlinking
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub imported: bool,
+    /// Stages in which autonomous mode answered a round of questions, one entry per round
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auto_answers: Vec<Stage>,
     /// State of the Wait node (while the job is on a Wait node)
     #[serde(default)]
     pub wait: Option<WaitStatus>,
@@ -576,6 +585,11 @@ pub struct PermissionRequest {
 }
 
 impl Job {
+    /// Was the job started from the text of an external item
+    pub fn is_imported(&self) -> bool {
+        self.imported || self.external.is_some()
+    }
+
     /// A new, empty job in Analysis/Waiting state.
     pub fn new(project_id: &str, key: String) -> Self {
         let now = Utc::now();
@@ -618,6 +632,8 @@ impl Job {
             chain_node: None,
             prs: vec![],
             external: None,
+            imported: false,
+            auto_answers: vec![],
             wait: None,
             wait_fires: 0,
             done_at: None,
@@ -719,6 +735,8 @@ pub struct PipelineSettings {
     pub guardrails: GuardrailSettings,
     /// Automatic refresh of the project documents
     pub doc_refresh: DocRefresh,
+    /// Autonomous mode (`crate::autonomous`): SF answers for the user after Planning
+    pub autonomous: bool,
     /// Computed by the server (not read): restricted-permission commands of Prompt nodes: those with
     /// banned programs (not auto-approved in a tainted round) and those outside the package manager allow
     /// list (always asked); the UI shows a warning badge
@@ -805,6 +823,7 @@ impl Default for PipelineSettings {
             memory: MemorySettings::default(),
             guardrails: GuardrailSettings::default(),
             doc_refresh: DocRefresh::default(),
+            autonomous: false,
             ask_node_commands: vec![],
         }
     }
@@ -835,6 +854,7 @@ struct PipelineSettingsWire {
     memory: Option<MemorySettings>,
     guardrails: Option<GuardrailSettings>,
     doc_refresh: Option<DocRefresh>,
+    autonomous: Option<bool>,
 }
 
 impl From<PipelineSettingsWire> for PipelineSettings {
@@ -866,6 +886,7 @@ impl From<PipelineSettingsWire> for PipelineSettings {
             memory: w.memory.unwrap_or_default(),
             guardrails: w.guardrails.unwrap_or_default(),
             doc_refresh: w.doc_refresh.unwrap_or_default(),
+            autonomous: w.autonomous.unwrap_or(false),
             ask_node_commands: vec![],
         }
         .with_ask_node_commands()

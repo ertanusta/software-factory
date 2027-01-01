@@ -371,6 +371,7 @@ pub fn apply(job: &mut Job, action: Action, pipeline: &PipelineSettings) -> Resu
                     q.id = format!("q{}", job.questions.len() + 1);
                 }
                 q.answer = None;
+                q.auto = false;
                 q.stage = Some(job.stage);
                 job.questions.push(q.clone());
             }
@@ -543,7 +544,7 @@ pub fn apply(job: &mut Job, action: Action, pipeline: &PipelineSettings) -> Resu
                 let last_fb = job.checks.iter().rev().find(|c| !c.feedback.is_empty());
                 let since = last_fb.map_or_else(chrono::Utc::now, |c| c.at);
                 let wait_node = last_fb.and_then(|c| c.node.clone()).or_else(|| job.checks.iter().rev().find_map(|c| c.node.clone())).unwrap_or_default();
-                job.taint = Some(crate::guardrails::model::Taint { since, wait_node, bases: vec![], snapshot: None, reestablished: true, session_started: true });
+                job.taint = Some(crate::guardrails::model::Taint { since, wait_node, bases: vec![], snapshot: None, trusted_only: false, reestablished: true, session_started: true });
             }
         }
         Action::GateReport(input) => {
@@ -742,7 +743,7 @@ pub fn apply(job: &mut Job, action: Action, pipeline: &PipelineSettings) -> Resu
                 let last_fb = job.checks.iter().rev().find(|c| !c.feedback.is_empty());
                 let since = last_fb.map_or_else(chrono::Utc::now, |c| c.at);
                 let wait_node = last_fb.and_then(|c| c.node.clone()).unwrap_or_default();
-                job.taint = Some(crate::guardrails::model::Taint { since, wait_node, bases: vec![], snapshot: None, reestablished: true, session_started: true });
+                job.taint = Some(crate::guardrails::model::Taint { since, wait_node, bases: vec![], snapshot: None, trusted_only: false, reestablished: true, session_started: true });
             } else if let Some(t) = job.taint.as_mut() {
                 t.reestablished = true;
                 t.session_started = true;
@@ -882,7 +883,7 @@ mod tests {
     }
 
     fn q(id: &str) -> Question {
-        Question { id: id.into(), topic: "t".into(), question: "?".into(), why: String::new(), options: vec![], multi: false, answer: None, stage: None }
+        Question { id: id.into(), topic: "t".into(), question: "?".into(), why: String::new(), options: vec![], multi: false, auto: false, answer: None, stage: None }
     }
 
     fn auto() -> PipelineSettings {
@@ -1780,7 +1781,7 @@ mod tests {
     fn chain_fail_during_taint_inherits() {
         let p = pr_chain();
         let mut j = in_chain("pr");
-        j.taint = Some(crate::guardrails::model::Taint { since: chrono::Utc::now(), wait_node: "w".into(), bases: vec![], snapshot: None, reestablished: false, session_started: false });
+        j.taint = Some(crate::guardrails::model::Taint { since: chrono::Utc::now(), wait_node: "w".into(), bases: vec![], snapshot: None, trusted_only: false, reestablished: false, session_started: false });
         apply(&mut j, Action::NodeResult { node: "pr".into(), input: fail_input() }, &p).unwrap();
         assert_eq!(j.stage, Stage::Development);
         assert!(j.tasks.last().unwrap().tainted);
@@ -1837,7 +1838,7 @@ mod tests {
         let mut t = task(TaskState::Done);
         t.tainted = true;
         j.tasks.push(t);
-        j.taint = Some(crate::guardrails::model::Taint { since: chrono::Utc::now(), wait_node: "w".into(), bases: vec![], snapshot: None, reestablished: false, session_started: false });
+        j.taint = Some(crate::guardrails::model::Taint { since: chrono::Utc::now(), wait_node: "w".into(), bases: vec![], snapshot: None, trusted_only: false, reestablished: false, session_started: false });
         apply(&mut j, Action::Move(Stage::Done), &p).unwrap();
         assert!(j.taint.is_some());
         apply(&mut j, Action::Move(Stage::Development), &p).unwrap();
@@ -1864,7 +1865,7 @@ mod tests {
         t.tainted = true;
         t.fix = true;
         j.tasks.push(t);
-        j.taint = Some(crate::guardrails::model::Taint { since: chrono::Utc::now(), wait_node: "w".into(), bases: vec![], snapshot: None, reestablished: false, session_started: false });
+        j.taint = Some(crate::guardrails::model::Taint { since: chrono::Utc::now(), wait_node: "w".into(), bases: vec![], snapshot: None, trusted_only: false, reestablished: false, session_started: false });
         j.wait = Some(WaitStatus {
             node: "w".into(),
             round: 0,

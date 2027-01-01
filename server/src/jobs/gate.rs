@@ -187,8 +187,14 @@ pub fn rework(job: &mut Job) {
     let Some(check) = job.checks.last().cloned() else { return };
     if !check.feedback.is_empty() {
         job.feedback_rounds += 1;
-        if job.taint.is_none() {
-            job.taint = Some(crate::guardrails::model::Taint { since: check.at, wait_node: check.node.clone().unwrap_or_default(), bases: vec![], snapshot: None, reestablished: false, session_started: false });
+        let trusted = crate::autonomous::all_trusted(&check.feedback);
+        match job.taint.as_mut() {
+            Some(t) => t.trusted_only &= trusted,
+            None => {
+                // A tainted task without a taint record: its source is unknown
+                let trusted_only = trusted && !crate::guardrails::unaudited_tainted(job);
+                job.taint = Some(crate::guardrails::model::Taint { since: check.at, wait_node: check.node.clone().unwrap_or_default(), bases: vec![], snapshot: None, trusted_only, reestablished: false, session_started: false });
+            }
         }
     }
     let task = fix_task(job, &check);

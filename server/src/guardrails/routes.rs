@@ -311,7 +311,7 @@ mod tests {
         j.stage = crate::jobs::model::Stage::Chain;
         j.state = crate::jobs::model::JobState::Approval;
         j.chain_node = Some("pr".into());
-        j.taint = Some(Taint { since: chrono::Utc::now(), wait_node: "w".into(), bases: vec![crate::jobs::model::BranchBase { repo: ".".into(), sha: "0".repeat(40) }], snapshot: None, reestablished: false, session_started: false });
+        j.taint = Some(Taint { since: chrono::Utc::now(), wait_node: "w".into(), bases: vec![crate::jobs::model::BranchBase { repo: ".".into(), sha: "0".repeat(40) }], snapshot: None, trusted_only: false, reestablished: false, session_started: false });
         j.guardrail = Some(GuardrailAudit { id: "g1".into(), at: chrono::Utc::now(), node: "pr".into(), verdict: AuditVerdict::Risky, reasons: vec![], protected_changes: vec![], outside_git: vec![], snapshot_error: false, diff_stat: String::new(), bases: vec![], heads: vec![], unverified_dirs: vec![], ignored_changes: vec![], revert_attempted: false, diff: String::new(), diff_truncated: false });
     }
 
@@ -398,7 +398,7 @@ mod tests {
                 j.branch = Some("sf/sf-1".into());
                 j.branch_bases = b(&fork);
                 // re-established round: base was recorded at agent start (on top of the old tainted commit)
-                j.taint = Some(Taint { since: chrono::Utc::now(), wait_node: "w".into(), bases: b(&older), snapshot: Some(snap), reestablished: true, session_started: true });
+                j.taint = Some(Taint { since: chrono::Utc::now(), wait_node: "w".into(), bases: b(&older), snapshot: Some(snap), trusted_only: false, reestablished: true, session_started: true });
                 j.guardrail.as_mut().unwrap().bases = b(&fork);
             })
             .await

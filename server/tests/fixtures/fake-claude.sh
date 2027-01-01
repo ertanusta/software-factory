@@ -48,9 +48,12 @@ case "$SF_FAKE_SCENARIO" in
     case "$title" in
       *ask*)
         if [ -z "$RESUME" ]; then
-          api POST ask '{"questions":[{"id":"q1","topic":"t","question":"Which one?","options":[]}]}'
+          options='[]'
+          case "$title" in *suggested*) options='[{"label":"a"},{"label":"b","recommended":true}]' ;; esac
+          api POST ask '{"questions":[{"id":"q1","topic":"t","question":"Which one?","options":'"$options"'}]}'
           fres
-          IFS= read -r _ || exit 0
+          IFS= read -r msg || exit 0
+          [ -n "$SF_FAKE_LOG" ] && printf '%s\n' "$msg" >> "$SF_FAKE_LOG.msgs"
         fi
         api POST tasks/current/done ;;
       *note*) api POST tasks/current/done '{"note":"added X"}' ;;

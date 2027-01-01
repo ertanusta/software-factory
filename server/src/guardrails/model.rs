@@ -154,6 +154,10 @@ pub struct Taint {
     pub bases: Vec<BranchBase>,
     #[serde(default)]
     pub snapshot: Option<Snapshot>,
+    /// Every note that opened the round came from a verified author (`autonomous::all_trusted`). Missing in old
+    /// records and after the taint was rebuilt: then the user decides everything in the round.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trusted_only: bool,
     /// Re-established from tainted tasks on leaving Done: round start unknown (tainted commits may be on
     /// the branch), worktree code does not run without asking until the base is recorded
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -228,7 +232,7 @@ mod tests {
 
     #[test]
     fn taint_roundtrips_camel_case() {
-        let t = Taint {
+        let t = Taint { trusted_only: false,
             since: Utc::now(),
             wait_node: "n1".into(),
             bases: vec![BranchBase { repo: ".".into(), sha: "abc".into() }],

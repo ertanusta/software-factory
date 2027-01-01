@@ -635,7 +635,7 @@ mod tests {
         let bases = crate::guardrails::snapshot::heads(&project, &dirs).await.unwrap();
         let snap = crate::guardrails::snapshot::take_full(&project, &dirs, &[]).await.unwrap();
         let mut job = Job::new("p1", "SF-1".into());
-        job.taint = Some(Taint { since: Utc::now(), wait_node: "w".into(), bases, snapshot: Some(snap), reestablished: false, session_started: false });
+        job.taint = Some(Taint { since: Utc::now(), wait_node: "w".into(), bases, snapshot: Some(snap), trusted_only: false, reestablished: false, session_started: false });
         Env { repo, fake, project, dirs, job, cfg }
     }
 
