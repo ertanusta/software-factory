@@ -348,18 +348,16 @@ pub async fn run(state: &AppState, project_id: &str, job_id: &str) -> Outcome {
         Err(e) => return Outcome::Failed { error: format!("{e:#}"), kind: store::ErrorKind::Storage, cost: None, attempts: 0 },
     };
     let similar: Vec<_> = similar.into_iter().filter(|s| !s.from_archive).collect();
+    // The agents of this job were shown a tainted note: its text may be in the spec or the plans, so the notes of
+    // this job are tainted too. Unknown counts as tainted.
+    let jid = job.id.clone();
+    let read_tainted = state.memory.with(project_id, move |c| store::read_tainted(c, &jid)).await.unwrap_or(true);
     // Text from outside the project must not reach a wiki page: a tainted job writes none, and tainted notes
     // are left out of the package of a job that does
-    let wiki_pages = if wiki::enabled(&project) && !job_tainted(&job) && changed.is_some() {
+    let wiki_pages = if wiki::enabled(&project) && !job_tainted(&job) && !read_tainted && changed.is_some() {
         let files = changed.iter().flatten().flat_map(|r| r.files.iter().map(|f| (r.repo.clone(), f.clone()))).collect();
-        let jid = job.id.clone();
-        let read = move |c: &mut Connection| {
-            // The agents of this job read a tainted note: its text may be in the spec or the plans
-            let tainted = store::uses_of_job(c, &jid)?.iter().any(|u| u.note.source_tainted);
-            if tainted { Ok(None) } else { wiki::touched(c, &files).map(Some) }
-        };
-        match state.memory.with(project_id, read).await {
-            Ok(p) => p,
+        match state.memory.with(project_id, move |c| wiki::touched(c, &files)).await {
+            Ok(p) => Some(p),
             Err(e) => {
                 tracing::warn!("wiki: could not read pages, none are written: {e:#}");
                 None
@@ -412,7 +410,7 @@ pub async fn run(state: &AppState, project_id: &str, job_id: &str) -> Outcome {
                     }
                     let files_known = changed.is_some();
                     let (job2, project2) = (job.clone(), project.clone());
-                    let inputs_tainted = similar.iter().any(|s| s.note.source_tainted);
+                    let inputs_tainted = read_tainted || similar.iter().any(|s| s.note.source_tainted);
                     let written = state
                         .memory
                         .with(project_id, move |c| {
@@ -775,11 +773,15 @@ mod tests {
                 let mut n = note(NoteKind::Pitfall, "Outside.", &[], Some("old"), Origin::Auto);
                 n.source_tainted = true;
                 let nid = store::insert_note(c, &n, Utc::now())?;
-                store::record_uses(c, &[nid], &store::Use { job_id: &jid, session: "s", stage: "planning", query: "q", from_archive: false }, Utc::now())
+                store::record_uses(c, &[nid], &store::Use { job_id: &jid, session: "s", stage: "planning", query: "q", from_archive: false }, Utc::now())?;
+                // Deleting the note does not clear the job
+                store::delete_note(c, nid)
             })
             .await
             .unwrap();
-        let Outcome::Done { .. } = run(&h.state, "p1", &id).await else { panic!() };
+        let Outcome::Done { notes, .. } = run(&h.state, "p1", &id).await else { panic!() };
+        let tainted = h.state.memory.with("p1", move |c| Ok(store::get_note(c, notes[0])?.unwrap().source_tainted)).await.unwrap();
+        assert!(tainted, "its own notes are tainted too");
         assert!(pages(&h).await.is_empty());
         assert!(!fake_calls(fake.path())[0][1].contains("Existing wiki pages"));
     }

@@ -59,7 +59,14 @@ CREATE TABLE wiki_pages (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NUL
   job_key TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, prev TEXT);
 "#;
 
-pub const SCHEMA: &[&str] = &[V1, V2, V3, V4, V5, V6];
+/// v7: jobs whose agents were shown a tainted note. Kept apart from `note_uses`, whose rows go away with the
+/// note.
+const V7: &str = r#"
+CREATE TABLE tainted_jobs (job_id TEXT PRIMARY KEY);
+INSERT INTO tainted_jobs SELECT DISTINCT u.job_id FROM note_uses u JOIN notes n ON n.id = u.note_id WHERE n.source_tainted = 1;
+"#;
+
+pub const SCHEMA: &[&str] = &[V1, V2, V3, V4, V5, V6, V7];
 
 pub const MAX_TAGS: usize = 5;
 pub const MAX_FILES: usize = 10;
@@ -550,6 +557,9 @@ pub struct Use<'a> {
 /// job (`shown_count` = number of distinct jobs it was shown in).
 pub fn record_uses(c: &Connection, ids: &[i64], u: &Use, now: DateTime<Utc>) -> anyhow::Result<()> {
     for id in ids {
+        c.execute("INSERT OR IGNORE INTO tainted_jobs SELECT ?1 FROM notes WHERE id = ?2 AND source_tainted = 1", params![u.job_id, id])?;
+    }
+    for id in ids {
         let seen: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM note_uses WHERE note_id = ?1 AND job_id = ?2)", params![id, u.job_id], |r| r.get(0))?;
         c.execute(
             "INSERT INTO note_uses (note_id, job_id, session, stage, query, at, from_archive) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -644,6 +654,11 @@ pub struct NoteUse {
     pub at: DateTime<Utc>,
     pub verdict: Option<Verdict>,
     pub from_archive: bool,
+}
+
+/// Whether the job's agents were ever shown a tainted note (also one that was deleted since)
+pub fn read_tainted(c: &Connection, job_id: &str) -> anyhow::Result<bool> {
+    Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM tainted_jobs WHERE job_id = ?1)", [job_id], |r| r.get(0))?)
 }
 
 /// Notes shown in the job's agent sessions (oldest first); deleted notes drop out

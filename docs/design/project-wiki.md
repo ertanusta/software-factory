@@ -91,7 +91,8 @@ checked. Each file keeps its git blob id from when the page was written.
    If the notes need a retry anyway, the page errors go along.
 
 A job that handled external feedback (`tainted`) neither creates nor updates pages, and tainted notes are
-left out of the package of a job that writes pages. Neither does a job whose agents were shown a tainted note.
+left out of the package of a job that writes pages. Neither does a job whose agents
+were ever shown a tainted note, and its own notes count as tainted as well.
 Such a package also leaves out the title of a linked issue and glossary terms the user did not write, because
 both can carry text from outside. What the user puts in the request or the spec counts as the user's own.
 
