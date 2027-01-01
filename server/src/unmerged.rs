@@ -288,7 +288,7 @@ mod tests {
         }
         // three requests at once: one round of comparisons
         let (a, b, c) = tokio::join!(unmerged(&p, &jobs), unmerged(&p, &jobs), unmerged(&p, &jobs));
-        assert_eq!((a.len(), &a == &b && b == c, compared(&p)), (6, true, 8));
+        assert_eq!((a.len(), a == b && b == c, compared(&p)), (6, true, 8));
         // the next commit changes the squashed file again: still merged, and only the open ones are compared
         std::fs::write(root.join("0.txt"), "later").unwrap();
         git(root, &["commit", "-qam", "later"]).unwrap();
