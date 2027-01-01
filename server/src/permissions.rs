@@ -1028,9 +1028,13 @@ fn read_only_git(ctx: &AutoCtx, cmd: &str) -> Option<String> {
         return None;
     }
     let args = &rest[1..];
-    // `show` prints content; the other new ones only names
-    if sub == "show" && args.iter().any(|w| w.split(':').any(may_hold_secrets)) {
-        return None;
+    // `show` only as `<rev>:<path>`, without options: a commit, tag, tree or blob id does not say which files it
+    // prints, so the name check could not see them
+    if sub == "show" {
+        let [object] = args else { return None };
+        let (rev, path) = object.split_once(':')?;
+        let named = !rev.is_empty() && !rev.starts_with('-') && !path.is_empty() && !path.ends_with('/') && !has_parent_component(path);
+        return (named && inside(&target.dir, path) && !may_hold_secrets(path)).then(|| safe_git(target, sub, args, None));
     }
     if matches!(sub, "ls-files" | "check-ignore" | "rev-parse" | "branch") {
         let known: &[&str] = match sub {
@@ -1082,8 +1086,9 @@ fn read_only_git(ctx: &AutoCtx, cmd: &str) -> Option<String> {
     Some(safe_git(target, sub, opts, paths))
 }
 
-/// Can the file hold a secret (by its name; lowercase compare): its content is shown to the agent only after
-/// the user allowed it. Git's own folder counts too.
+/// Does the name suggest a file with secrets (lowercase compare; git's own folder counts too)? Used to ask before
+/// the reading commands here print it. It only keeps them from showing such a file in passing: it knows names, not
+/// contents, and neither the agent's own Read tool nor `git diff` and `git log -p` are limited by it.
 fn may_hold_secrets(path: &str) -> bool {
     const ENDINGS: &[&str] = &[".env", ".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".kdbx", ".ppk", ".asc", ".gpg", ".tfstate", ".tfstate.backup", ".tfvars"];
     const NAMES: &[&str] = &[".netrc", "_netrc", ".npmrc", ".yarnrc.yml", ".pypirc", ".pgpass", ".my.cnf", ".htpasswd", ".git-credentials", ".dockercfg", ".dockerconfigjson", "auth.json", "settings.local.json", "kubeconfig"];
@@ -2341,7 +2346,7 @@ mod tests {
         std::os::unix::fs::symlink(wt.join(".env"), wt.join("harmless.txt")).unwrap();
         let free_cmds = [
             "ls", "ls -la", "ls -la src", "cat src/a.txt", "cat -n src/a.txt package.json", "head -n 5 src/a.txt", "head -20 src/a.txt", "tail -n +2 src/a.txt", "wc -l src/a.txt", "pwd", "cat src/../src/a.txt",
-            "git check-ignore -v .env", "git ls-files", "git ls-files --others --exclude-standard src", "git show HEAD", "git show --stat HEAD", "git show HEAD:package.json", "git rev-parse HEAD", "git rev-parse --abbrev-ref HEAD", "git branch --show-current", "git status --short",
+            "git check-ignore -v .env", "git ls-files", "git ls-files --others --exclude-standard src", "git show HEAD:package.json", "git rev-parse HEAD", "git rev-parse --abbrev-ref HEAD", "git branch --show-current", "git status --short",
         ];
         // tainted round: as before, only status, diff and log
         for c in free_cmds {
@@ -2365,11 +2370,36 @@ mod tests {
             "cat link", "ls dirlink", "cat dirlink/outside.txt", "cat ../../package.json", "cat /etc/hosts", "ls /", "ls ..", "ls ~", &format!("cat {main}"), "git show HEAD:../x", "git ls-files ../..", "git -C .. show HEAD",
             // options that follow links, wait, write or run something, or are not known
             "ls -L src", "ls --hyperlink src", "tail -f src/a.txt", "cat", "wc", "cat -", "cat src", "cat missing.txt", "wc --files0-from=src/a.txt", "git show --output=x HEAD", "git show --ext-diff HEAD", "git show --textconv HEAD", "git show --show-signature HEAD",
+            "git show", "git show HEAD", "git show --stat HEAD", "git show HEAD -- package.json", "git show HEAD:package.json HEAD", "git show -p HEAD:package.json", "git show HEAD:", "git show HEAD:./", "git show :package.json", "git show HEAD:src/../.env",
             "git branch", "git branch new", "git branch --show-current x", "git branch -D main", "git ls-files --with-tree=x", "git ls-files -X x", "git rev-parse --parseopt", "git rev-parse --git-path hooks", "git check-ignore --stdin",
             // not a simple command, or another program
             "cat src/a.txt | sh", "cat src/a.txt > b", "cat $(ls)", "ls; rm x", "ls && ls", "cat src/*", "cat 'src/a.txt'", "/bin/cat src/a.txt", "./ls", "less src/a.txt", "FOO=1 ls",
         ] {
             assert!(free(&app, &s, &jid, &token, c).await.is_none(), "{c}");
+        }
+    }
+
+    #[tokio::test]
+    async fn git_show_needs_a_named_path() {
+        let (app, s, _d, jid, token, wt) = tainted_dev(true).await;
+        s.jobs.update("p1", &jid, |j| j.taint = None).await.unwrap();
+        let git = |args: &[&str]| crate::git::git_out_blocking(&wt, args).unwrap();
+        std::fs::create_dir_all(wt.join("src")).unwrap();
+        std::fs::write(wt.join("src/x"), "code").unwrap();
+        std::fs::write(wt.join(".env"), "K=v").unwrap();
+        git(&["add", "-f", "src/x", ".env"]);
+        git(&["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--no-verify", "-m", "x"]);
+        git(&["tag", "v1"]);
+        let id = |rev: &str| git(&["rev-parse", rev]).trim().to_string();
+        let (commit, blob, tree) = (id("HEAD"), id("HEAD:.env"), id("HEAD^{tree}"));
+        // each of these can print the committed `.env` or names no path
+        for object in [commit.as_str(), &commit[..8], &blob, &tree, "v1", "HEAD", "HEAD:.env", &format!("{commit}:.env"), "v1:.env"] {
+            assert!(free(&app, &s, &jid, &token, &format!("git show {object}")).await.is_none(), "{object}");
+        }
+        for object in ["HEAD:src/x", &format!("{commit}:src/x"), "v1:src/x"] {
+            let run = free(&app, &s, &jid, &token, &format!("git show {object}")).await.unwrap_or_else(|| panic!("asked: {object}"));
+            let out = std::process::Command::new("sh").args(["-c", &run]).current_dir(&wt).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&out.stdout), "code", "{run}");
         }
     }
 
