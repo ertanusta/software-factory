@@ -426,6 +426,15 @@ pub fn answers_message(job: &Job) -> String {
     s
 }
 
+/// `text` with the answers that have not reached the agent yet, if there are any and it does not have them
+pub fn with_pending_answers(job: &Job, text: String) -> String {
+    if !job.answers_pending {
+        return text;
+    }
+    let answers = answers_message(job);
+    if text.contains(&answers) { text } else { format!("{text}\n\n{answers}") }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

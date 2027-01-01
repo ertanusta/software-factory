@@ -364,6 +364,10 @@ pub struct Job {
     /// Stages in which autonomous mode answered a round of questions, one entry per round
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub auto_answers: Vec<Stage>,
+    /// Questions of this stage are answered but the answers have not reached the agent yet. On disk, so that
+    /// they are not lost in a restart; cleared after the message with them was sent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub answers_pending: bool,
     /// State of the Wait node (while the job is on a Wait node)
     #[serde(default)]
     pub wait: Option<WaitStatus>,
@@ -634,6 +638,7 @@ impl Job {
             external: None,
             imported: false,
             auto_answers: vec![],
+            answers_pending: false,
             wait: None,
             wait_fires: 0,
             done_at: None,

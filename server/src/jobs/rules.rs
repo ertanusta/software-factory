@@ -90,6 +90,8 @@ fn stage_name(s: Stage) -> String {
 fn advance(job: &mut Job, to: Stage, pipeline: &PipelineSettings) {
     // Approved/checked tips are valid only for that push node
     job.push_heads = None;
+    // Answers belong to the stage that asked
+    job.answers_pending = false;
     job.chain_node = if to == Stage::Chain { pipeline.chain.first().map(|n| n.id.clone()) } else { None };
     job.stage = to;
     job.state = if to == Stage::Done { JobState::Done } else { JobState::Waiting };
@@ -398,6 +400,7 @@ pub fn apply(job: &mut Job, action: Action, pipeline: &PipelineSettings) -> Resu
             }
             if job.questions.iter().all(|q| q.answer.is_some()) {
                 job.state = S::Running;
+                job.answers_pending = true;
                 job.push_event(tr!("Sorular cevaplandı", "Questions answered"), EventTone::Info);
             }
         }
