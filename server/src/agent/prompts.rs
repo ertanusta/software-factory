@@ -327,23 +327,33 @@ pub fn first_message(stage: AgentStage, job: &Job) -> String {
             if let Some(spec) = job.spec.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 s.push_str(&format!("\n\nSpec:\n{spec}"));
             }
-            if job.fix_rounds > 0 {
-                let failures: Vec<String> = job
-                    .checks
-                    .iter()
-                    .rev()
-                    .find(|c| !c.passed)
-                    .map(|c| c.failures.iter().map(|f| format!("- {}", f.trim())).collect())
-                    .unwrap_or_default();
-                s.push_str(&format!(
-                    "\n\nThis is a re-test after fix round {}. Re-check these failures from the previous run first:\n{}",
-                    job.fix_rounds,
-                    failures.join("\n")
-                ));
-            }
+            s.push_str(&retest_block(job));
             s
         }
     }
+}
+
+/// What a re-test looks at first: the check that sent the job back to development, and what was done about it.
+fn retest_block(job: &Job) -> String {
+    if job.fix_rounds == 0 {
+        return String::new();
+    }
+    let mut s = format!("\n\nThis is a re-test after fix round {}.", job.fix_rounds);
+    let Some(check) = job.checks.iter().rev().find(|c| c.round + 1 == job.fix_rounds) else { return s };
+    if !check.passed {
+        let failures: Vec<String> = check.failures.iter().map(|f| format!("- {}", f.trim())).collect();
+        s.push_str(&format!(" Re-check these failures from the previous run first:\n{}", failures.join("\n")));
+    } else if !check.untested.is_empty() {
+        let items: Vec<String> = check.untested.iter().map(|u| format!("- {} (not tried because: {})", u.what.trim(), u.why.trim())).collect();
+        s.push_str(&format!(" The previous run found no failures but could not try these items:\n{}", items.join("\n")));
+        if let Some(t) = job.tasks.iter().rev().find(|t| t.fix && t.state == TaskState::Done) {
+            let checks = t.summary.iter().flat_map(|s| &s.checks).map(|c| format!("- {}\n", c.trim())).collect::<String>();
+            let done = [t.note.as_deref().unwrap_or_default().trim(), checks.trim()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("\n");
+            s.push_str(&format!("\n\nTask {} added automated tests for them.{}{done}", t.key, if done.is_empty() { "" } else { " Its note:\n" }));
+        }
+        s.push_str("\n\nRun those tests first. An item counts as tried if a test that passes really covers it.");
+    }
+    s
 }
 
 /// First message of a development session: a single task + notes of the finished tasks it depends on
@@ -686,6 +696,36 @@ mod tests {
         j.checks = vec![failed_check(&["POST /login 500"])];
         let m = first_message(AgentStage::Test, &j);
         assert!(m.contains("re-test after fix round 1") && m.contains("- POST /login 500"), "{m}");
+    }
+
+    #[test]
+    fn retest_names_the_untested_items_and_their_tests() {
+        use crate::jobs::model::{Stage, TaskSummary, Untested};
+        let mut j = job();
+        j.stage = Stage::Test;
+        j.fix_rounds = 2;
+        let untested = crate::jobs::model::CheckRun { round: 1, passed: true, failures: vec![], untested: vec![Untested { what: "Escape closes the dialog".into(), why: "no key tool".into() }], ..failed_check(&[]) };
+        j.checks = vec![failed_check(&["POST /login 500"]), untested];
+        let mut fix = crate::jobs::gate::fix_task(&j, &j.checks[1]);
+        fix.state = TaskState::Done;
+        fix.note = Some("Escape: dialog.test.ts 'closes on Escape'".into());
+        fix.summary = Some(TaskSummary { checks: vec!["npm test dialog".into()], ..Default::default() });
+        let key = fix.key.clone();
+        j.tasks.push(fix);
+        let m = first_message(AgentStage::Test, &j);
+        assert!(m.contains("re-test after fix round 2") && m.contains("- Escape closes the dialog (not tried because: no key tool)"), "{m}");
+        assert!(m.contains(&format!("Task {key} added automated tests")) && m.contains("'closes on Escape'") && m.contains("- npm test dialog"), "{m}");
+        assert!(!m.contains("POST /login 500"), "fixed a round before: {m}");
+        // without a note the items are still listed
+        j.tasks[0].note = None;
+        j.tasks[0].summary = None;
+        let m = first_message(AgentStage::Test, &j);
+        assert!(m.contains("- Escape closes the dialog") && !m.contains("Its note"), "{m}");
+        // a chain step sent the job back after the test had passed
+        j.fix_rounds = 3;
+        j.checks.push(crate::jobs::model::CheckRun { round: 2, stage: Stage::Chain, ..failed_check(&["lint failed"]) });
+        let m = first_message(AgentStage::Test, &j);
+        assert!(m.contains("- lint failed") && !m.contains("Escape closes"), "{m}");
     }
 
     #[test]
