@@ -125,8 +125,14 @@ fn spec_from_request(r: &Requirement) -> String {
     s
 }
 
-/// Planning is off: a single task with the spec as its plan, then Development
+/// Planning is off: a single task with the spec as its plan, then Development. A job that comes back with the
+/// spec it was developed from keeps the task it has.
 fn skip_planning(job: &mut Job, pipeline: &PipelineSettings) {
+    let spec = job.spec.as_deref().unwrap_or_default().trim();
+    if job.tasks.iter().any(|t| !t.fix && t.plan.trim() == spec) {
+        job.push_event(tr!("Planlama atlandı; ister değişmediği için yeni parça eklenmedi", "Planning skipped; no new task, the requirement has not changed"), EventTone::Info);
+        return advance(job, Stage::Development, pipeline);
+    }
     let task = Task {
         id: uuid::Uuid::new_v4().to_string(),
         key: gate::next_task_key(job),
@@ -2253,6 +2259,29 @@ mod tests {
         let mut j = job();
         j.tasks.push(task(TaskState::Todo));
         assert!(apply(&mut j, choose(None, Some(false)), &p).is_err());
+    }
+
+    #[test]
+    fn a_skipped_plan_is_not_added_twice() {
+        let p = PipelineSettings::default();
+        let back_in_analysis = || {
+            let mut j = card(false, false);
+            apply(&mut j, Action::LeaveBacklog, &p).unwrap();
+            j.tasks[0].state = TaskState::Done;
+            apply(&mut j, Action::Move(Stage::Done), &p).unwrap();
+            apply(&mut j, Action::Move(Stage::Analysis), &p).unwrap();
+            assert_eq!((j.stage, j.run_analysis, j.tasks.len()), (Stage::Analysis, true, 1));
+            j
+        };
+        let mut j = back_in_analysis();
+        apply(&mut j, choose(Some(false), None), &p).unwrap();
+        assert_eq!((j.stage, j.state, j.tasks.len(), j.tasks[0].state), (Stage::Development, JobState::Waiting, 1, TaskState::Done));
+        // a changed requirement is new work
+        let mut j = back_in_analysis();
+        j.requirement.text = "Export orders as XML.".into();
+        apply(&mut j, choose(Some(false), None), &p).unwrap();
+        assert_eq!((j.stage, j.tasks.len(), j.tasks[1].state), (Stage::Development, 2, TaskState::Todo));
+        assert!(j.tasks[1].plan.contains("XML") && j.tasks[1].key != j.tasks[0].key);
     }
 
     #[test]
