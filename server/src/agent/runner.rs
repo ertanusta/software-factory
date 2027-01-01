@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use chrono::Utc;
@@ -253,6 +253,8 @@ pub struct AgentHandle {
     kill: Arc<Notify>,
     transcripts: Transcripts,
     job_id: String,
+    /// Last message from or to the agent
+    activity: Arc<Mutex<Instant>>,
 }
 
 impl AgentHandle {
@@ -270,9 +272,15 @@ impl AgentHandle {
     async fn send_as(&self, text: &str, system: bool) -> bool {
         let ok = self.tx.send(Stdin::Text(text.to_string())).await.is_ok();
         if ok {
+            *self.activity.lock().unwrap() = Instant::now();
             self.transcripts.append(&self.job_id, TranscriptItem::User { text: text.to_string(), at: Utc::now(), system }).await;
         }
         ok
+    }
+
+    /// How long the agent has been silent. Time the computer was asleep does not count.
+    pub fn silent_for(&self) -> Duration {
+        self.activity.lock().unwrap().elapsed()
     }
 
     /// Closes stdin: the agent finishes pending work and exits.
@@ -477,6 +485,7 @@ pub async fn spawn(state: &AppState, spec: AgentSpec, events: mpsc::Sender<(Stri
         kill: Arc::new(Notify::new()),
         transcripts: state.transcripts.clone(),
         job_id: spec.job_id.clone(),
+        activity: Arc::new(Mutex::new(Instant::now())),
     };
     handle.send_as(&spec.first_message, !spec.first_from_user).await;
 
@@ -496,6 +505,7 @@ pub async fn spawn(state: &AppState, spec: AgentSpec, events: mpsc::Sender<(Stri
         spec.cwd.to_string_lossy().into_owned(),
         stdout,
         events.clone(),
+        handle.activity.clone(),
     ));
 
     let supervised = state.clone();
@@ -541,6 +551,7 @@ async fn read_stdout(
     root: String,
     stdout: tokio::process::ChildStdout,
     events: mpsc::Sender<(String, AgentEvent)>,
+    activity: Arc<Mutex<Instant>>,
 ) {
     let (project_id, job_id) = ids;
     let mut lines = BufReader::new(stdout).lines();
@@ -557,6 +568,7 @@ async fn read_stdout(
         async move { t.append(&j, item).await }
     };
     while let Ok(Some(line)) = lines.next_line().await {
+        *activity.lock().unwrap() = Instant::now();
         let Ok(ev) = serde_json::from_str::<Value>(&line) else { continue };
         match ev.get("type").and_then(Value::as_str) {
             Some("system") if ev.get("subtype").and_then(Value::as_str) == Some("init") => {

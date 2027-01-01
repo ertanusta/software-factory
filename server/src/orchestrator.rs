@@ -36,6 +36,9 @@ const LIMIT_RETRY: chrono::Duration = chrono::Duration::minutes(15);
 const LIMIT_GRACE: chrono::Duration = chrono::Duration::seconds(60);
 /// Default check interval of Wait nodes
 const WAIT_INTERVAL: Duration = Duration::from_secs(120);
+/// A silent analysis/planning agent is never stopped earlier than this, however short the idle time is: a
+/// long answer arrives in one piece
+const MIN_SILENCE_STOP_MINUTES: u32 = 20;
 /// Default check interval of the memory distill queue
 const MEMORY_INTERVAL: Duration = Duration::from_secs(120);
 
@@ -56,6 +59,8 @@ struct Live {
     limited: bool,
     /// Task done, process closing: on exit the next task starts in a fresh session
     advance: bool,
+    /// The user was told that this agent is silent; cleared when it writes again
+    silent: bool,
     /// Agent token given to this process; invalidated when the process exits
     token: String,
 }
@@ -82,6 +87,8 @@ struct Inner {
     node_seq: std::sync::atomic::AtomicU64,
     /// Check interval of Wait nodes (default 2 min)
     wait_interval: Mutex<Duration>,
+    /// Used instead of the project's `idle_minutes` for analysis/planning agents in tests
+    desk_idle: Mutex<Option<Duration>>,
     /// Check interval of the memory distill queue
     memory_interval: Mutex<Duration>,
     /// Makes the queue be looked at without waiting for the interval (when seeding from the project starts
@@ -175,6 +182,7 @@ impl Orchestrator {
             node_tasks: Mutex::new(HashMap::new()),
             node_seq: std::sync::atomic::AtomicU64::new(0),
             wait_interval: Mutex::new(WAIT_INTERVAL),
+            desk_idle: Mutex::new(None),
             memory_interval: Mutex::new(MEMORY_INTERVAL),
             memory_wake: Notify::new(),
             wait_checks: Mutex::new(HashSet::new()),
@@ -245,6 +253,7 @@ impl Orchestrator {
             loop {
                 iv.tick().await;
                 me.sweep_deadlines().await;
+                me.sweep_silent_desks().await;
             }
         });
 
@@ -1433,6 +1442,7 @@ impl Orchestrator {
                         released: false,
                         limited: false,
                         advance: false,
+                        silent: false,
                         token,
                     },
                 );
@@ -1762,6 +1772,82 @@ impl Orchestrator {
         for h in due {
             h.kill().await;
         }
+    }
+
+    /// Analysis and planning agents hold no slot, so the slot watchdog does not see them. One that writes
+    /// nothing for the project's idle time gets a warning; after twice that (see the minimum) it is stopped and the job is
+    /// blocked, otherwise two stuck agents would stop the whole queue. The session can be continued.
+    async fn sweep_silent_desks(&self) {
+        let Some(state) = self.state() else { return };
+        if self.limited_until().is_some() {
+            return;
+        }
+        let desks: Vec<(String, String, Duration)> = {
+            let g = self.0.live.lock().unwrap();
+            g.values()
+                .filter(|l| is_desk(l.stage) && !l.killed && !l.closing && !l.limited)
+                .map(|l| (l.project_id.clone(), l.job_id.clone(), l.handle.silent_for()))
+                .collect()
+        };
+        for (project_id, job_id, silent) in desks {
+            let Some(project) = state.store.get(&project_id).await else { continue };
+            let minutes = project.slots.idle_minutes;
+            let stop_minutes = (minutes * 2).max(MIN_SILENCE_STOP_MINUTES);
+            let min = |n: u32| Duration::from_secs(n as u64 * 60);
+            let (idle, stop) = self.0.desk_idle.lock().unwrap().map_or((min(minutes), min(stop_minutes)), |d| (d, d * 2));
+            let verdict = judge_silence(silent, idle, stop);
+            // Waiting for the user is not silence
+            let working = state.jobs.get(&project_id, &job_id).await.is_some_and(|j| j.state == JobState::Running && j.permissions.is_empty());
+            let warned = {
+                let mut g = self.0.live.lock().unwrap();
+                let Some(l) = g.get_mut(&job_id) else { continue };
+                std::mem::replace(&mut l.silent, working && verdict != Silence::No)
+            };
+            if !working {
+                continue;
+            }
+            match verdict {
+                Silence::No => {}
+                Silence::Warn if warned => {}
+                Silence::Warn => {
+                    let text = tr!("Ajan {minutes} dakikadır sessiz", "The agent has been silent for {minutes} minutes");
+                    let _ = state
+                        .jobs
+                        .update(&project_id, &job_id, |j| {
+                            j.push_event(text.clone(), EventTone::Warn);
+                            j.note = text;
+                        })
+                        .await;
+                }
+                Silence::Stop => {
+                    let reason = tr!(
+                        "Ajan {stop_minutes} dakika boyunca sessiz kaldı ve durduruldu. Başlatınca oturum kaldığı yerden sürer.",
+                        "The agent was silent for {stop_minutes} minutes and was stopped. Start the job to continue its session."
+                    );
+                    let _ = apply_action(state, &project_id, &job_id, Action::Block(reason)).await;
+                    self.stop(&job_id).await;
+                }
+            }
+        }
+    }
+}
+
+/// What to do about an analysis/planning agent that has been silent for `silent`
+#[derive(Debug, PartialEq, Eq)]
+enum Silence {
+    No,
+    Warn,
+    /// Silent for too long: it holds one of the few desk places, so it is stopped
+    Stop,
+}
+
+fn judge_silence(silent: Duration, idle: Duration, stop: Duration) -> Silence {
+    if silent >= stop {
+        Silence::Stop
+    } else if silent >= idle {
+        Silence::Warn
+    } else {
+        Silence::No
     }
 }
 
@@ -2196,6 +2282,55 @@ mod tests {
         // an empty message is rejected
         let (st, _) = call(&app, "POST", &format!("/api/projects/p1/jobs/{id}/message"), Some(json!({ "text": "  " }))).await;
         assert_eq!(st, axum::http::StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    #[test]
+    fn silence_limits() {
+        let m = |n: u64| Duration::from_secs(n * 60);
+        assert_eq!(judge_silence(m(14), m(15), m(30)), Silence::No);
+        assert_eq!(judge_silence(m(15), m(15), m(30)), Silence::Warn);
+        assert_eq!(judge_silence(m(29), m(15), m(30)), Silence::Warn);
+        assert_eq!(judge_silence(m(30), m(15), m(30)), Silence::Stop);
+    }
+
+    #[tokio::test]
+    async fn silent_analysis_is_warned_then_stopped() {
+        let h = harness_with("hold", |s, _, url| s.orch = Orchestrator::new_with(url, None, Duration::from_millis(50))).await;
+        *h.state.orch.0.desk_idle.lock().unwrap() = Some(Duration::from_millis(1500));
+        h.state.orch.start(h.state.clone());
+        let app = crate::api::router(h.state.clone());
+        let (_, job) = call(&app, "POST", "/api/projects/p1/jobs", Some(json!({ "title": "x", "requirement": { "text": "do x" } }))).await;
+        let id = job["id"].as_str().unwrap().to_string();
+        let warnings = |j: &Job| j.events.iter().filter(|e| e.text.contains("has been silent")).count();
+        let j = wait_for(&h, &id, "warning", |j| warnings(j) == 1).await;
+        assert_eq!(j.state, JobState::Running, "the first limit only warns");
+        let j = wait_for(&h, &id, "stop", |j| j.state == JobState::Blocked).await;
+        assert!(j.note.contains("was stopped"), "{}", j.note);
+        assert_eq!(warnings(&j), 1);
+        for _ in 0..100 {
+            if !h.state.orch.has_agent(&id) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(!h.state.orch.has_agent(&id), "its place is free");
+        assert_eq!(h.state.jobs.get("p1", &id).await.unwrap().state, JobState::Blocked);
+    }
+
+    #[tokio::test]
+    async fn agent_waiting_for_an_answer_is_not_silent() {
+        let h = harness_with("ask", |s, _, url| s.orch = Orchestrator::new_with(url, None, Duration::from_millis(50))).await;
+        *h.state.orch.0.desk_idle.lock().unwrap() = Some(Duration::from_millis(1000));
+        h.state.orch.start(h.state.clone());
+        let app = crate::api::router(h.state.clone());
+        let (_, job) = call(&app, "POST", "/api/projects/p1/jobs", Some(json!({ "title": "x", "requirement": { "text": "do x" } }))).await;
+        let id = job["id"].as_str().unwrap().to_string();
+        wait_for(&h, &id, "question", |j| j.state == JobState::Question).await;
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        let j = h.state.jobs.get("p1", &id).await.unwrap();
+        assert_eq!(j.state, JobState::Question);
+        assert!(!j.events.iter().any(|e| e.text.contains("silent")));
+        assert!(h.state.orch.has_agent(&id));
     }
 
     /// A job with a large context that asked a question and waits; threshold 1000.

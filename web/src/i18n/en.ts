@@ -304,7 +304,7 @@ const en: typeof tr = {
     saved: 'Slot settings saved',
     maxMinutes: 'max', maxMinutesHint: 'Longest an job may hold this slot; empty = unlimited', unlimited: 'no limit', minShort: 'min',
     idle: 'Idle warning',
-    idleHint: 'A slot with no agent activity for this long is marked idle (1–240).',
+    idleHint: 'A slot with no agent activity for this long is marked idle (1–240). A silent analysis or planning agent is warned about after this long and stopped after twice as long (at least 20 min).',
     teardown: {
       title: 'When a slot closes',
       hint: 'Cleanup done when a job finishes or the slot is released.',

@@ -302,7 +302,7 @@ export default {
     saved: 'Slot ayarları kaydedildi',
     maxMinutes: 'en fazla', maxMinutesHint: 'Bir işin bu slotu tutabileceği azami süre; boş = sınırsız', unlimited: 'sınırsız', minShort: 'dk',
     idle: 'Hareketsizlik uyarısı',
-    idleHint: 'Ajan etkinliği bu kadar süre olmayan slot "hareketsiz" sayılır (1–240).',
+    idleHint: 'Ajan etkinliği bu kadar süre olmayan slot "hareketsiz" sayılır (1–240). Sessiz kalan analiz ve planlama ajanı için bu sürede uyarı verilir, iki katında (en az 20 dk) ajan durdurulur.',
     teardown: {
       title: 'Slot kapanınca',
       hint: 'İş bitince ya da slot bırakılınca yapılacak temizlik.',
