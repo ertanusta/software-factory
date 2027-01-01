@@ -626,12 +626,6 @@ pub(crate) async fn git_remote(dir: &Path, trust: &RemoteTrust, args: &[&str]) -
         Some(bad) => anyhow::bail!("git {name}: refusing to run with repository-scoped {} (set it in your global git config if you need it)", bad.join(", ")),
         None => anyhow::bail!("git {name}: could not read the repository configuration"),
     }
-    // A signed push would start the signing program named in the repo configuration
-    let unsigned: &[&str] = match repo_signing_program(dir).await {
-        Some(false) => &[],
-        Some(true) => &["-c", "push.gpgSign=false"],
-        None => anyhow::bail!("git {name}: could not read the repository configuration"),
-    };
     let Some(all) = scoped_entries(dir).await else {
         anyhow::bail!("git {name}: could not read the repository configuration");
     };
@@ -666,7 +660,8 @@ pub(crate) async fn git_remote(dir: &Path, trust: &RemoteTrust, args: &[&str]) -
         // No background maintenance; no descending into submodules (their config did not pass this gate)
         .args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"])
         .args(["-c", "submodule.recurse=false", "-c", "fetch.recurseSubmodules=false", "-c", "push.recurseSubmodules=no"])
-        .args(unsigned)
+        // A signed push would start the signing program named in the repo configuration
+        .args(["-c", "push.gpgSign=false"])
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env_remove("GIT_EXTERNAL_DIFF")

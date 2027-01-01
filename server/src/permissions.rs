@@ -562,11 +562,12 @@ pub fn approve(ctx: &AutoCtx, cmd: &str) -> Option<String> {
             _ => Some(cmd.to_string()),
         };
     }
-    if !entry_ok(&shown) || !args_ok(ctx.slot_dir, &stripped) || !stripped[1..].iter().all(|w| word_in_slot(ctx.slot_dir, sub.as_deref(), w)) {
+    if !entry_ok(&shown) || !args_ok(ctx.slot_dir, &stripped) || !words_in_slot(ctx.slot_dir, sub.as_deref(), &stripped) {
         return None;
     }
     if !pm_cmd && !relative {
-        return Some(cmd.to_string());
+        // The arguments were checked against the slot folder, so the command runs there
+        return Some(format!("(cd {} && {cmd})", shell_quote(&ctx.slot_dir?.to_string_lossy())));
     }
     let pm = ctx.pm?;
     if (pm_cmd && !pm.unchanged) || (relative && !pm.program_ok) {
@@ -877,14 +878,20 @@ fn slot_local(slot: Option<&std::path::Path>, v: &str) -> bool {
     }
 }
 
-/// Tainted round: does a plain argument (and the value in `name=value`) stay inside the slot. Any word may
-/// be a path, so `cp a /tmp/b` is asked even if the user allowed `cp`. `sub`: folder of the path option.
-fn word_in_slot(slot: Option<&std::path::Path>, sub: Option<&str>, w: &str) -> bool {
+/// Tainted round: do the plain arguments stay inside the slot. Any word may be a path, so `cp a /tmp/b` is
+/// asked even if the user allowed `cp`; the parts of `a=b`, `a:b` and `a,b` are checked too (`if=/etc/x`,
+/// `file:///etc/x`). `@file` makes many tools read more arguments from a file, which would skip the option
+/// check: only JS package managers (`@scope/name`) may use it. `sub`: folder of the path option.
+fn words_in_slot(slot: Option<&std::path::Path>, sub: Option<&str>, words: &[&str]) -> bool {
+    let scoped = matches!(pm_name(words[0]).as_str(), "npm" | "pnpm" | "yarn" | "bun");
     let local = |v: &str| match sub {
         Some(d) if !v.starts_with(['/', '~']) => slot_local(slot, &format!("{d}/{v}")),
         _ => slot_local(slot, v),
     };
-    w.starts_with('-') || (local(w) && w.split_once('=').is_none_or(|(_, v)| v.is_empty() || local(v)))
+    words[1..]
+        .iter()
+        .filter(|w| !w.starts_with('-'))
+        .all(|w| (scoped || !w.starts_with('@')) && local(w) && w.split(['=', ':', ',']).filter(|p| !p.is_empty()).all(local))
 }
 
 /// Is the target folder's package manager manifest in the base tree and the worktree file byte-for-byte
@@ -2289,12 +2296,13 @@ mod tests {
         std::fs::remove_file(dir.join("Makefile")).unwrap();
         assert!(run(Some(&clean), "cargo build", true).is_none() && run(Some(&clean), "make test", true).is_none());
         assert!(run(Some(&clean), "cargo build --manifest-path server/Cargo.toml", true).is_some());
-        // a relative-path program must match the base and is pinned; other commands are not pinned
+        // a relative-path program must match the base and is pinned; other commands run in the slot folder
         assert_eq!(run(Some(&clean), "vendor/bin/sail up", true), pinned(&dir, "vendor/bin/sail up"));
         assert!(run(Some(&dirty), "vendor/bin/sail up", true).is_none() && run(None, "vendor/bin/sail up", true).is_none());
         let changed_program = PmState { program_ok: false, ..clean.clone() };
         assert!(run(Some(&changed_program), "./gradlew build", true).is_none(), "changed wrapper script");
-        assert_eq!(run(None, "phpunit tests", true).as_deref(), Some("phpunit tests"), "other programs are neither checked nor pinned");
+        let slot = AutoCtx { project: &p, extra: &[], tainted: true, slot_dir: Some(&dir), repos: &[], pm: None };
+        assert_eq!(approve(&slot, "phpunit tests"), pinned(&dir, "phpunit tests"), "other programs are not compared with the base");
         // control files and program are separate: if one fails, only commands that depend on it are asked
         let only_files = PmState { program_ok: false, ..clean.clone() };
         let only_program = PmState { unchanged: false, ..clean.clone() };
@@ -2309,7 +2317,7 @@ mod tests {
         assert_eq!(run(Some(&only_files), "/tmp/x/.worktrees/a/bin/tool run", true), None);
         assert!(run(Some(&clean), "/tmp/x/.worktrees/a/bin/tool run", true).is_some_and(|c| c.starts_with("(cd ")));
         assert_eq!(run(None, "/tmp/x/.worktrees/a/bin/tool run", false).as_deref(), Some("/tmp/x/.worktrees/a/bin/tool run"), "normal round");
-        assert_eq!(run(None, "/usr/local/bin/tool x", true).as_deref(), Some("/usr/local/bin/tool x"));
+        assert_eq!(approve(&slot, "/usr/local/bin/tool x"), pinned(&dir, "/usr/local/bin/tool x"));
         // gradlew/mvnw wrappers follow the gradle/mvn rules
         assert!(run(Some(&clean), "./gradlew build check", true).is_some() && run(Some(&clean), "./mvnw clean package", true).is_some());
         for c in ["./gradlew build publish", "./mvnw exec:java", "./gradlew build --init-script x"] {
@@ -2872,7 +2880,7 @@ mod tests {
         for cmd in ["npm install lodash", "npm test --watch"] {
             assert!(recorded(&app, &s, &jid, &token, cmd).await.tainted, "{cmd}");
         }
-        assert_eq!(ask_or_allow(&app, &s, &jid, &token, "pytest -q").await, Ok("pytest -q".into()));
+        assert_eq!(ask_or_allow(&app, &s, &jid, &token, "pytest -q").await, Ok(format!("(cd {} && pytest -q)", shell_quote(&wt.to_string_lossy()))));
         // a build file that is not a pm control file changed: the allow list is suspended
         std::fs::write(wt.join("Gemfile"), "source 'x'\n").unwrap();
         for cmd in ["pytest -q", "npm test"] {
@@ -2924,11 +2932,17 @@ mod tests {
         let run = |tainted: bool, c: &str| approve(&AutoCtx { project: &p, extra: &[], tainted, slot_dir: Some(&wt), repos: &[], pm: None }, c);
         let inside = format!("cp src/a {}/src/b", wt.display());
         for ok in ["cp src/a src/b", "pytest tests/test_a.py::test_x", inside.as_str()] {
-            assert_eq!(run(true, ok).as_deref(), Some(ok), "{ok}");
+            // runs in the folder the paths were checked against, wherever the agent's shell is
+            assert_eq!(run(true, ok), Some(format!("(cd {} && {ok})", shell_quote(&wt.to_string_lossy()))), "{ok}");
         }
-        for bad in ["cp src/a /tmp/b", "cp /etc/hosts src/b", "cp src/a ../b", "cp src/a out/b", "cp if=/etc/hosts src/b"] {
+        for bad in [
+            "cp src/a /tmp/b", "cp /etc/hosts src/b", "cp src/a ../b", "cp src/a out/b", "cp if=/etc/hosts src/b", "cp a=b=/etc/hosts src/b",
+            "cp file:///etc/hosts src/b", "cp src/a,/etc/hosts src/b", "pytest @/tmp/args", "pytest @args",
+        ] {
             assert_eq!(run(true, bad), None, "{bad}");
         }
+        let no_slot = AutoCtx { project: &p, extra: &[], tainted: true, slot_dir: None, repos: &[], pm: None };
+        assert_eq!(approve(&no_slot, "cp src/a src/b"), None, "unknown slot is asked");
         // a normal round keeps following the user's list
         assert!(run(false, "cp src/a /tmp/b").is_some());
     }
@@ -2961,7 +2975,7 @@ mod tests {
         s.jobs.update("p1", &jid, |j| j.stage = Stage::Test).await.unwrap();
         let job = s.jobs.get("p1", &jid).await.unwrap();
         let token = s.tokens.issue(TokenScope::for_job("p1", &job, None)).await;
-        assert_eq!(ask_or_allow(&app, &s, &jid, &token, "pytest -q").await, Ok("pytest -q".into()));
+        assert_eq!(ask_or_allow(&app, &s, &jid, &token, "pytest -q").await, Ok(format!("(cd {} && pytest -q)", shell_quote(&wt.to_string_lossy()))));
         std::fs::write(wt.join("Gemfile"), "source 'x'\n").unwrap();
         assert!(recorded(&app, &s, &jid, &token, "pytest -q").await.tainted);
     }
@@ -3192,7 +3206,7 @@ mod tests {
         // in a tainted round too (apart from the path option folder) the same options are rejected
         let fx = repo_fixture(&["test"]);
         let pm = clean_state(&fx.path().join("a b"));
-        let tainted = |c: &str| approve(&AutoCtx { project: &p, extra: &[], tainted: true, slot_dir: None, repos: &[], pm: Some(&pm) }, c);
+        let tainted = |c: &str| approve(&AutoCtx { project: &p, extra: &[], tainted: true, slot_dir: Some(&pm.dir), repos: &[], pm: Some(&pm) }, c);
         assert!(tainted("phpunit tests").is_some() && tainted("phpunit --bootstrap x --require ./x.php").is_none());
     }
 
