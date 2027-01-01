@@ -110,6 +110,21 @@ async fn quiesce_held(state: &AppState, project_id: &str, slot_id: &str, lease: 
     state.memory.forget_sessions(&state.tokens.revoke_job(&lease.job_id).await);
 }
 
+/// Why the worktree must not be deleted: changes that were never committed. `None` if there are none.
+async fn uncommitted_reason(project: &Project, slot_id: &str) -> Option<String> {
+    const SHOWN: usize = 5;
+    match worktree::uncommitted(project, slot_id).await {
+        Ok(files) if files.is_empty() => None,
+        Ok(files) => {
+            let n = files.len();
+            let more = if n > SHOWN { ", …" } else { "" };
+            let list = files.into_iter().take(SHOWN).collect::<Vec<_>>().join(", ");
+            Some(tr!("commit edilmemiş {n} değişiklik var ({list}{more})", "{n} uncommitted changes ({list}{more})"))
+        }
+        Err(e) => Some(tr!("commit edilmemiş değişiklik olup olmadığı denetlenemedi: {e:#}", "could not check for uncommitted changes: {e:#}")),
+    }
+}
+
 async fn release_inner(state: &AppState, project_id: &str, slot_id: &str, keep_branch: bool, force: bool) -> ApiResult<()> {
     let Some(current) = state.leases.get(project_id, slot_id).await else { return Ok(()) };
     let project = state.store.get(project_id).await;
@@ -117,7 +132,7 @@ async fn release_inner(state: &AppState, project_id: &str, slot_id: &str, keep_b
     // The agent and the app are still stopped. Auto release does not retry the cleanup; `held` is lifted only
     // by a forced release by the user from the Slots page.
     if !force {
-        if current.held.is_some() {
+        if current.held.is_some() && !current.uncommitted {
             quiesce_held(state, project_id, slot_id, &current).await;
             return Ok(());
         }
@@ -142,6 +157,29 @@ async fn release_inner(state: &AppState, project_id: &str, slot_id: &str, keep_b
                     ),
                 )
                 .await;
+                return Ok(());
+            }
+            // The agent and the app are stopped first so that they write nothing after the check
+            stop_slot_processes(state, project_id, slot_id, &current).await;
+            if let Some(reason) = uncommitted_reason(p, slot_id).await {
+                state.memory.forget_sessions(&state.tokens.revoke_job(&current.job_id).await);
+                // Still the same changes: nothing new to say
+                if current.held.as_deref() == Some(reason.as_str()) {
+                    return Ok(());
+                }
+                state.leases.hold_uncommitted(project_id, slot_id, reason.clone()).await;
+                if !current.uncommitted {
+                    job_warn(
+                        state,
+                        project_id,
+                        &current.job_id,
+                        tr!(
+                            "Slot {slot_id} tutuluyor: {reason}. Commit'leyin ya da işler sayfasından slotu bırakıp silin.",
+                            "Slot {slot_id} is kept: {reason}. Commit them, or release the slot on the jobs page to delete them."
+                        ),
+                    )
+                    .await;
+                }
                 return Ok(());
             }
         }
@@ -324,6 +362,66 @@ mod tests {
         assert!(s.tokens.resolve(&token).await.is_none());
         // second time: harmless
         release(&s, "p1", "a").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn uncommitted_changes_hold_the_slot() {
+        let (app, s, d) = test_app().await;
+        let git = git_project(d.path());
+        s.store.update("p1", |p| *p = git.clone()).await.unwrap();
+        let job = s.jobs.create("p1", "SF", |j| j.title = "x".into()).await.unwrap();
+        crate::slots::routes::assign(&s, "p1", &job.id, None).await.unwrap();
+        let path = git.slots.slot_path(&git, "a");
+        let held = || async { s.leases.get("p1", "a").await.and_then(|l| l.held) };
+        let warnings = || async { s.jobs.get("p1", &job.id).await.unwrap().events.iter().filter(|e| e.text.contains("is kept")).count() };
+
+        std::fs::write(path.join("new.txt"), "x").unwrap();
+        std::fs::write(path.join("README.md"), "changed").unwrap();
+        release(&s, "p1", "a").await.unwrap();
+        let reason = held().await.expect("held");
+        assert!(reason.contains("2 uncommitted") && reason.contains("new.txt") && reason.contains("README.md"), "{reason}");
+        assert!(path.join("new.txt").exists());
+        // Tried again: still held, one event
+        release(&s, "p1", "a").await.unwrap();
+        assert!(held().await.is_some());
+        assert_eq!(warnings().await, 1);
+
+        // Deleting the job does not delete them either
+        let uri = format!("/api/projects/p1/jobs/{}", job.id);
+        let (st, body) = crate::jobs::routes::tests::call(&app, "DELETE", &uri, None).await;
+        assert_eq!(st, axum::http::StatusCode::CONFLICT);
+        assert!(body.to_string().contains("new.txt"), "{body}");
+        assert!(!s.jobs.get("p1", &job.id).await.unwrap().deleting);
+
+        // The job goes on in the same slot: the hold is lifted, the files are there
+        let before = s.leases.get("p1", "a").await.unwrap().acquired_at;
+        let l = crate::slots::routes::assign(&s, "p1", &job.id, None).await.unwrap();
+        assert_eq!((l.slot_id.as_str(), l.status, l.held, l.uncommitted), ("a", LeaseStatus::Ready, None, false));
+        assert!(l.acquired_at > before, "the time limit starts again");
+        assert!(path.join("new.txt").exists());
+
+        // Held again, then committed: the next release cleans up
+        release(&s, "p1", "a").await.unwrap();
+        assert!(held().await.is_some());
+        crate::git::git_out_blocking(&path, &["add", "-A"]).unwrap();
+        crate::git::git_out_blocking(&path, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "work"]).unwrap();
+        release(&s, "p1", "a").await.unwrap();
+        assert!(!path.exists() && s.leases.get("p1", "a").await.is_none());
+    }
+
+    #[tokio::test]
+    async fn user_can_release_a_slot_with_uncommitted_changes() {
+        let (app, s, d) = test_app().await;
+        let git = git_project(d.path());
+        s.store.update("p1", |p| *p = git.clone()).await.unwrap();
+        let job = s.jobs.create("p1", "SF", |j| j.title = "x".into()).await.unwrap();
+        crate::slots::routes::assign(&s, "p1", &job.id, None).await.unwrap();
+        let path = git.slots.slot_path(&git, "a");
+        std::fs::write(path.join("new.txt"), "x").unwrap();
+        let (st, body) = crate::jobs::routes::tests::call(&app, "GET", "/api/projects/p1/slots/a/changes", None).await;
+        assert_eq!((st, body), (axum::http::StatusCode::OK, serde_json::json!(["new.txt"])));
+        release_forced(&s, "p1", "a").await.unwrap();
+        assert!(!path.exists() && s.leases.get("p1", "a").await.is_none());
     }
 
     #[tokio::test]

@@ -171,6 +171,7 @@ export const api = {
 
   listSlots: (id: string) => req<SlotView[]>('GET', `/api/projects/${id}/slots`),
   assignSlot: (id: string, slot: string, jobId: string) => req<SlotLease>('POST', `/api/projects/${id}/slots/${q(slot)}/assign`, { jobId }),
+  slotChanges: (id: string, slot: string) => req<string[]>('GET', `/api/projects/${id}/slots/${q(slot)}/changes`),
   releaseSlot: (id: string, slot: string) => req<void>('POST', `/api/projects/${id}/slots/${q(slot)}/release`),
 
   /** Listens live to project changes on the server. If the connection drops, the browser reconnects itself. */

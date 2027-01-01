@@ -26,6 +26,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/projects/{id}/slots/assign", post(assign_any))
         .route("/api/projects/{id}/slots/{slot}/assign", post(assign_slot))
         .route("/api/projects/{id}/slots/{slot}/release", post(release_slot))
+        .route("/api/projects/{id}/slots/{slot}/changes", get(slot_changes))
 }
 
 fn project_not_found() -> ApiError {
@@ -90,6 +91,18 @@ async fn release_slot(State(s): State<AppState>, UrlPath((id, slot)): UrlPath<(S
     // User's decision: a slot held because of a tainted round is cleaned too (refused commands are skipped)
     teardown::release_forced(&s, &id, &slot).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Uncommitted files in the slot, shown before the user releases it
+async fn slot_changes(State(s): State<AppState>, UrlPath((id, slot)): UrlPath<(String, String)>) -> ApiResult<Json<Vec<String>>> {
+    let project = s.store.get(&id).await.ok_or_else(project_not_found)?;
+    if !project.slots.slots.iter().any(|d| d.id == slot) {
+        return Err(ApiError::invalid(tr!("Bilinmeyen slot", "Unknown slot")));
+    }
+    worktree::uncommitted(&project, &slot)
+        .await
+        .map(Json)
+        .map_err(|e| ApiError::conflict(tr!("Commit edilmemiş değişiklikler denetlenemedi: {e:#}", "Could not check for uncommitted changes: {e:#}")))
 }
 
 /// Leases the slot to the job, sets up the worktree and runs `setup_command`. The orchestrator (P4)

@@ -197,6 +197,10 @@ async fn remove(State(s): State<AppState>, UrlPath((id, job_id)): UrlPath<(Strin
         unmark().await;
         return Err(e);
     }
+    if let Some((slot, reason)) = s.leases.for_job(&id, &job_id).await.and_then(|l| Some((l.slot_id, l.held?))) {
+        unmark().await;
+        return Err(ApiError::conflict(tr!("Slot {slot} tutuluyor: {reason}. Önce slotu bırakın.", "Slot {slot} is kept: {reason}. Release the slot first.")));
+    }
     // Again after the release: if the job became active meanwhile (running, agent/node, new lease), it is
     // not deleted
     let now = s.jobs.get(&id, &job_id).await.ok_or_else(job_not_found)?;

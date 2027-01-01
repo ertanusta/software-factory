@@ -149,6 +149,25 @@ pub async fn prepare(project: &Project, slot_id: &str, branch: &str, base: Optio
     Ok(slot)
 }
 
+/// Uncommitted changes in the slot's worktrees (new files too, ignored ones not), as paths relative to the
+/// slot folder. Error if a worktree that has files cannot be checked.
+pub async fn uncommitted(project: &Project, slot_id: &str) -> anyhow::Result<Vec<String>> {
+    let mut out = vec![];
+    for (rel, dir) in repo_dirs(project, slot_id) {
+        if !dir.exists() || is_empty_dir(&dir) {
+            continue;
+        }
+        anyhow::ensure!(dir.join(".git").exists(), "not a worktree: {}", dir.display());
+        for line in crate::git::repo_status(&dir, true).await?.lines() {
+            // `XY path`; the first line may have lost its leading space
+            let Some((_, path)) = line.trim_start().split_once(' ') else { continue };
+            let path = path.trim_start();
+            out.push(if rel == "." || rel.is_empty() { path.to_string() } else { format!("{rel}/{path}") });
+        }
+    }
+    Ok(out)
+}
+
 /// Removes the worktrees (`--force`) and cleans leftovers; deletes the branch if `delete_branch` is given.
 /// An error in one repo does not stop the others; the first error is returned at the end.
 pub async fn remove(project: &Project, slot_id: &str, delete_branch: Option<&str>) -> anyhow::Result<()> {

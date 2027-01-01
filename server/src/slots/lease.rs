@@ -37,6 +37,10 @@ pub struct SlotLease {
     /// it is cleaned when the user releases it (forced) from the Slots page
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held: Option<String>,
+    /// Held because of uncommitted changes: checked again on the next release, and lifted when the job
+    /// continues in the slot
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub uncommitted: bool,
     /// The job's tainted round state (cleanup reads it if the job record is deleted): `Some(false)` clean,
     /// `Some(true)` tainted; `None` (old record without a mark) is unknown and counts as tainted
     #[serde(default)]
@@ -129,8 +133,18 @@ impl Leases {
         let mut g = self.inner.lock().await;
         let leases = g.entry(project.id.clone()).or_default();
         if let Some(l) = leases.iter_mut().find(|l| l.job_id == job_id) {
-            if tainted && l.tainted != Some(true) {
-                l.tainted = Some(true);
+            let mark = tainted && l.tainted != Some(true);
+            if mark || l.uncommitted {
+                if mark {
+                    l.tainted = Some(true);
+                }
+                if l.uncommitted {
+                    // The job goes on with the changes it left: same slot, time limit from the start
+                    l.held = None;
+                    l.uncommitted = false;
+                    l.acquired_at = Utc::now();
+                    l.last_activity_at = l.acquired_at;
+                }
                 let out = l.clone();
                 self.persist(&project.id, leases).await;
                 return Ok(out);
@@ -165,6 +179,7 @@ impl Leases {
             status: LeaseStatus::Preparing,
             agent_pid: None,
             held: None,
+            uncommitted: false,
             tainted: Some(tainted),
         };
         leases.push(lease.clone());
@@ -205,6 +220,16 @@ impl Leases {
         self.modify(project_id, slot_id, |l| {
             l.status = LeaseStatus::Stale;
             l.held = Some(reason);
+        })
+        .await
+    }
+
+    /// Holds the slot because its worktree has uncommitted changes
+    pub async fn hold_uncommitted(&self, project_id: &str, slot_id: &str, reason: String) -> Option<SlotLease> {
+        self.modify(project_id, slot_id, |l| {
+            l.status = LeaseStatus::Stale;
+            l.held = Some(reason);
+            l.uncommitted = true;
         })
         .await
     }

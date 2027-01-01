@@ -102,6 +102,7 @@ mod tests {
             status: LeaseStatus::Busy,
             agent_pid: None,
             held: None,
+            uncommitted: false,
             tainted: Some(false),
         }
     }
