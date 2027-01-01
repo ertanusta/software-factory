@@ -9,6 +9,7 @@ mod chain;
 mod claude_files;
 mod context_budget;
 mod db;
+mod doc_refresh;
 mod download;
 mod error;
 mod git;

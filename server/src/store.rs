@@ -33,6 +33,11 @@ impl Store {
             migrated |= crate::workspace::migrate_models(p);
             // The banned program rule may have changed: the warning list is recomputed on every load
             p.slots.refresh_blocked();
+            // Documents from before this was recorded
+            if p.analysis.documented_at.is_none() && p.analysis.doc_path.is_some() {
+                let done = p.runs.iter().rev().find(|r| r.status == RunStatus::Done).and_then(|r| r.started_at);
+                p.analysis.documented_at = done.or(p.analysis.started_at);
+            }
             if p.analysis.status == AnalysisStatus::Running {
                 p.analysis.status = AnalysisStatus::Failed;
                 p.analysis.error = Some(interrupted.clone());
