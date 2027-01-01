@@ -365,6 +365,10 @@ fn result_text(content: &Value) -> String {
     }
 }
 
+/// Commits an agent makes in the user's project carry no Claude signature. The user's own setting for this
+/// is not read (`--setting-sources project`).
+const AGENT_SETTINGS: &str = r#"{"attribution":{"commit":""}}"#;
+
 /// Starts the agent. Returns `Err` if `claude` is not found (the caller marks the job `Failed`).
 pub async fn spawn(state: &AppState, spec: AgentSpec, events: mpsc::Sender<(String, AgentEvent)>) -> anyhow::Result<AgentHandle> {
     let bin = state.analysis.claude_bin.clone();
@@ -373,6 +377,7 @@ pub async fn spawn(state: &AppState, spec: AgentSpec, events: mpsc::Sender<(Stri
         .args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"])
         .args(["--model", &spec.model, "--effort", &spec.effort])
         .args(["--setting-sources", "project", "--strict-mcp-config"])
+        .args(["--settings", AGENT_SETTINGS])
         .args(permission_args(spec.stage))
         .args(["--mcp-config", &mcp_config(&sf_command(), spec.stage, spec.browser_mcp.as_ref(), spec.memory)])
         .args(["--tools", spec.tools, "--allowedTools", &spec.allowed])
