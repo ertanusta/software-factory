@@ -1897,7 +1897,10 @@ impl Orchestrator {
 fn local_time(t: chrono::DateTime<chrono::Utc>) -> String {
     let at = t.with_timezone(&chrono::Local);
     let today = at.date_naive() == chrono::Local::now().date_naive();
-    at.format(if today { "%H:%M" } else { "%d.%m %H:%M" }).to_string()
+    if today {
+        return at.format("%H:%M").to_string();
+    }
+    at.format(&tr!("%d.%m %H:%M", "%b %-d %H:%M")).to_string()
 }
 
 /// What to do about an analysis/planning agent that has been silent for `silent`

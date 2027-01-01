@@ -8,6 +8,9 @@ import { api, type Job, type Question } from '@/api'
 import { t } from '@/i18n'
 import { jobsState, upsertJob } from '@/stores/jobs'
 import { analysisQuestions } from '@/lib/questions'
+import { usageHolds } from '@/lib/usage'
+import { appState } from '@/stores/app'
+import { useNow } from '@/composables/useNow'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import MarkdownDoc from '@/components/analysis/MarkdownDoc.vue'
@@ -19,6 +22,9 @@ const req = computed(() => props.job.requirement)
 const asking = computed(() => props.job.state === 'question' && props.job.stage === 'analysis')
 // Only questions asked in analysis; planning/development questions are in the chat
 const questions = computed(() => analysisQuestions(props.job))
+const now = useNow(30000)
+// A job that has already started is not held back by the set percentage
+const usageHeld = computed(() => usageHolds(appState.usage, props.job.sessions?.length ? 0 : appState.settings?.usageHoldPercent ?? 0, now.value))
 const hasSpec = computed(() => !!props.job.spec)
 
 const kindIcon = { feature: Lightbulb, bug: Bug, improvement: Wrench } as const
@@ -162,8 +168,8 @@ const steps = computed(() => {
           <p class="mt-2 text-[11px] text-muted-foreground">{{ t('jobs.analysis.scanHint') }}</p>
         </template>
         <template v-else>
-          <p class="text-xs font-medium">{{ job.state === 'waiting' ? t('jobs.analysis.queuedTitle') : t(`jobs.states.${job.state}`) }}</p>
-          <p class="mt-0.5 text-xs text-muted-foreground">{{ job.note || t('jobs.analysis.queuedHint') }}</p>
+          <p class="text-xs font-medium">{{ job.state === 'waiting' ? t(usageHeld ? 'jobs.analysis.heldTitle' : 'jobs.analysis.queuedTitle') : t(`jobs.states.${job.state}`) }}</p>
+          <p class="mt-0.5 text-xs text-muted-foreground">{{ job.note || t(usageHeld ? 'jobs.analysis.heldHint' : 'jobs.analysis.queuedHint') }}</p>
         </template>
       </section>
 

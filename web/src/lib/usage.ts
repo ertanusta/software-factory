@@ -20,3 +20,9 @@ export function usageWindows(usage: Usage | null, now: number): UsageRow[] {
     return [{ key, label: t(LABELS[key]), percent: Math.round(w.utilization * 100), hint }]
   })
 }
+
+/** Whether new jobs wait because of usage (same rule as the server: `usage.rs` `hold_until`, `limitedUntil`) */
+export function usageHolds(usage: Usage | null, percent: number, now: number): boolean {
+  if (usage?.limitedUntil && Date.parse(usage.limitedUntil) > now) return true
+  return percent > 0 && usageWindows(usage, now).some(w => w.percent >= percent)
+}

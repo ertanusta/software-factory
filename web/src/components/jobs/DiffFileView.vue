@@ -133,7 +133,7 @@ const range = (n: ReviewNote) => (n.start === n.end ? `${n.start}` : `${n.start}
                 <div class="mt-1 flex items-center justify-end gap-1.5">
                   <span class="mr-auto text-[10px] text-muted-foreground">{{ t('jobs.diff.rangeHint') }}</span>
                   <Button type="button" variant="ghost" size="sm" class="h-6 px-2 text-[11px]" @click="cancel">{{ t('common.cancel') }}</Button>
-                  <Button type="submit" size="sm" class="h-6 px-2 text-[11px]" :disabled="!text.trim()">{{ t('jobs.diff.saveNote') }}</Button>
+                  <Button type="submit" size="sm" class="h-6 px-2 text-[11px]" :disabled="!text.trim()">{{ t(editing ? 'common.save' : 'jobs.diff.saveNote') }}</Button>
                 </div>
               </form>
             </template>

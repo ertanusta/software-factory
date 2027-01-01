@@ -7,6 +7,8 @@ import { toast } from 'vue-sonner'
 import { Bug, CornerDownLeft, LoaderCircle, Lightbulb, Plus, Sparkles, Wrench, X } from 'lucide-vue-next'
 import { api, type Job, type JobKind, type Priority } from '@/api'
 import { t } from '@/i18n'
+import { usageHolds } from '@/lib/usage'
+import { useNow } from '@/composables/useNow'
 import { appState } from '@/stores/app'
 import { jobsState, upsertJob } from '@/stores/jobs'
 import { Button } from '@/components/ui/button'
@@ -34,6 +36,9 @@ const text = ref('')
 const criteria = ref<string[]>([''])
 const repos = ref<string[]>([])
 const busy = ref(false)
+
+const now = useNow(30000)
+const usageHeld = computed(() => usageHolds(appState.usage, appState.settings?.usageHoldPercent ?? 0, now.value))
 
 function reset() {
   kind.value = 'feature'; priority.value = 'normal'; title.value = ''; text.value = ''
@@ -167,7 +172,8 @@ const seg = (on: boolean) => on
       <!-- Bottom bar -->
       <div class="flex items-center gap-2 border-t bg-card px-5 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))]">
         <p class="hidden min-w-0 flex-1 truncate text-[11px] text-muted-foreground sm:block">
-          <template v-if="freeSlot">{{ t('jobs.new.slotFree', { id: freeSlot.id }) }}</template>
+          <template v-if="usageHeld">{{ t('jobs.new.usageHeld') }}</template>
+          <template v-else-if="freeSlot">{{ t('jobs.new.slotFree', { id: freeSlot.id }) }}</template>
           <template v-else>{{ t('jobs.new.slotNone') }}</template>
         </p>
         <Button type="submit" size="sm" class="h-8 max-sm:flex-1" :disabled="!valid || busy">
