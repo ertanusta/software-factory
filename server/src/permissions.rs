@@ -991,7 +991,7 @@ fn sub_dir(repo: &std::path::Path, d: &str) -> Option<std::path::PathBuf> {
 }
 
 /// Script names of package.json in the folder (symlinks not followed; empty if unreadable)
-fn package_scripts(dir: &std::path::Path) -> Vec<String> {
+pub(crate) fn package_scripts(dir: &std::path::Path) -> Vec<String> {
     read_small(&dir.join("package.json"), 1 << 20)
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
@@ -1249,7 +1249,7 @@ fn safe_git(t: &GitTarget, sub: &str, opts: &[&str], paths: Option<&[&str]>) -> 
 }
 
 /// Single-quoted word for the shell (unchanged if not needed)
-fn shell_quote(s: &str) -> String {
+pub(crate) fn shell_quote(s: &str) -> String {
     if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "_./-@%+=:,".contains(c)) {
         s.to_string()
     } else {
@@ -1736,7 +1736,8 @@ async fn is_sf_copy(project: &Project, slot: &str, slot_dir: &std::path::Path, r
     let named = lexical.as_deref().and_then(|p| p.strip_prefix(slot_dir).or_else(|_| p.strip_prefix(&root)).ok());
     let mut rels: Vec<&str> = [named, resolved.strip_prefix(&root).ok()].into_iter().flatten().filter_map(|p| p.to_str()).collect();
     // The file system may ignore case: `.claude/project.md` is the same file there
-    rels.retain(|r| crate::workspace::SF_FILES.iter().any(|s| if s.ends_with('/') { r.get(..s.len()).is_some_and(|h| h.eq_ignore_ascii_case(s)) } else { r.eq_ignore_ascii_case(s) }));
+    let fold = crate::guardrails::paths::fold_case;
+    rels.retain(|r| crate::workspace::SF_FILES.iter().any(|s| if s.ends_with('/') { fold(r).starts_with(&fold(s)) } else { fold(r) == fold(s) }));
     rels.dedup();
     if rels.is_empty() {
         return false;
@@ -1955,7 +1956,7 @@ async fn prompt(State(s): State<AppState>, ctx: AgentCtx, Json(inp): Json<Prompt
     };
     // The tool runs with the path that was judged. It may have changed in the meantime: it is resolved again,
     // and denied if it differs or moved from inside the slot to outside.
-    let grant = || match (&edit_path, &edit_raw) {
+    let grant = |run: Option<String>| match (&edit_path, &edit_raw) {
         (Some(shown), Some(raw)) => {
             let now = resolve_edit_path(&edit_base, raw);
             if now.as_ref() != Some(shown) || (!outside_slot && !now.as_ref().is_some_and(|p| inside_slot(slot_dir.as_deref(), p))) {
@@ -1971,16 +1972,30 @@ async fn prompt(State(s): State<AppState>, ctx: AgentCtx, Json(inp): Json<Prompt
                 None => deny("This file path is not valid UTF-8."),
             }
         }
-        _ => allow(&inp.input),
+        _ => {
+            let mut input = inp.input.clone();
+            if let Some(run) = run {
+                input["command"] = Value::String(run);
+            }
+            allow(&input)
+        }
     };
     // Autonomous mode answers at the point where the user would be asked. Subscribed first, so that a switch
     // between this check and the wait below is not missed.
     let mut changes = s.store.events.subscribe();
     let auto = crate::autonomous::Request { tool: &inp.tool_name, input: &inp.input, edit: edit_path.as_deref(), slot: slot.as_deref() };
     let too_long = edit_path.is_none() && inp.input.to_string().chars().count() > MAX_COMMAND_CHARS;
-    if !stale && !outside_slot && !too_long && crate::autonomous::approves(&s, scope, &auto).await {
+    let to_run = |a: crate::autonomous::Approval| match a {
+        crate::autonomous::Approval::Command(run) => Some(run),
+        crate::autonomous::Approval::Edit => None,
+    };
+    if !stale
+        && !outside_slot
+        && !too_long
+        && let Some(a) = crate::autonomous::approves(&s, scope, &auto).await
+    {
         approved_automatically(&s, scope, None, edit_path.as_deref().map(shown_edit).as_deref().unwrap_or(&command)).await?;
-        return Ok(Json(grant()));
+        return Ok(Json(grant(to_run(a))));
     }
     // Nothing may be approved that was not shown: the text is never cut, a longer one is not asked at all
     let full = if is_bash { command.clone() } else { inp.input.to_string() };
@@ -2022,7 +2037,9 @@ async fn prompt(State(s): State<AppState>, ctx: AgentCtx, Json(inp): Json<Prompt
         return Err(ApiError::not_found("job"));
     }
     let _pending = Pending { state: s.clone(), project_id: scope.project_id.clone(), job_id: scope.job_id.clone(), id: req.id.clone() };
-    // The user's decision, or autonomous mode being switched on while the request waits
+    // The user's decision, or autonomous mode being switched on while the request waits (then `run` is the
+    // command in the form that mode allows)
+    let mut run = None;
     let decided = async {
         let mut rx = rx;
         loop {
@@ -2036,13 +2053,18 @@ async fn prompt(State(s): State<AppState>, ctx: AgentCtx, Json(inp): Json<Prompt
                         Err(RecvError::Lagged(_)) => true,
                         Err(RecvError::Closed) => return rx.await,
                     };
-                    if look && !stale && !outside_slot && crate::autonomous::approves(&s, scope, &auto).await {
+                    if look
+                        && !stale
+                        && !outside_slot
+                        && let Some(a) = crate::autonomous::approves(&s, scope, &auto).await
+                    {
                         // The user may have decided in this moment: then that counts
                         if let Ok(d) = rx.try_recv() {
                             return Ok(d);
                         }
                         // Fails if the user's decision has just taken the request off the job: it arrives on `rx`
                         if approved_automatically(&s, scope, Some(&req.id), &req.command).await.is_ok() {
+                            run = to_run(a);
                             return Ok(Decision::Once);
                         }
                     }
@@ -2050,8 +2072,9 @@ async fn prompt(State(s): State<AppState>, ctx: AgentCtx, Json(inp): Json<Prompt
             }
         }
     };
-    let out = match tokio::time::timeout(perm_wait(project.pipeline.question_wait_minutes), decided).await {
-        Ok(Ok(Decision::Once | Decision::Always)) => grant(),
+    let decision = tokio::time::timeout(perm_wait(project.pipeline.question_wait_minutes), decided).await;
+    let out = match decision {
+        Ok(Ok(Decision::Once | Decision::Always)) => grant(run),
         Ok(Ok(Decision::Deny)) => deny("The user denied this command. Do not retry it. Find another way, or use `ask` / `block` if you cannot continue without it."),
         _ => deny("The user did not answer the permission request in time. Use `ask` or `block` if you cannot continue without this command."),
     };
@@ -2448,7 +2471,13 @@ mod tests {
         assert!(bash("cd web && npm test").await.is_ok(), "asked while it is off");
         autonomous(true).await;
         let v = bash("cd web && npm test").await.unwrap_err();
-        assert_eq!((&v["behavior"], &v["updatedInput"]["command"]), (&json!("allow"), &json!("cd web && npm test")));
+        // runs from the slot folder, wherever an earlier call left the shell
+        let run = v["updatedInput"]["command"].as_str().unwrap();
+        let canon = std::fs::canonicalize(&wt).unwrap();
+        assert!(v["behavior"] == "allow" && run.contains(&format!("; cd {} && (", canon.display())) && run.ends_with("cd web && npm test)"), "{v}");
+        for c in ["cd web", "cd web; git push"] {
+            assert!(bash(c).await.is_ok(), "{c}");
+        }
         assert!(edit(wt.join("web/a.ts").display().to_string()).await.is_err());
         // on the record and in the chat, and nothing was added to the allowed commands
         let (j, p) = (s.jobs.get("p1", &jid).await.unwrap(), s.store.get("p1").await.unwrap());
@@ -2464,7 +2493,7 @@ mod tests {
         for c in ["sudo ls", "curl http://localhost", "rm -rf ../x", "git push --force", "frobnicate"] {
             assert!(bash(c).await.is_ok(), "{c}");
         }
-        for f in [wt.join("package.json"), wt.join("web/Makefile"), wt.join(".mcp.json"), wt.join(".husky/pre-push"), d.path().join("outside.txt")] {
+        for f in [wt.join("package.json"), wt.join("web/Makefile"), wt.join(".mcp.json"), wt.join(".husky/pre-push"), wt.join("pac\u{212A}age.json"), wt.join("web/\u{e7}.ts"), d.path().join("outside.txt")] {
             assert!(edit(f.display().to_string()).await.is_ok(), "{}", f.display());
         }
         assert!(edit_request(&app, &s, &jid, &token, "WebFetch", json!({ "url": "https://example.com" })).await.is_ok());
@@ -2519,7 +2548,7 @@ mod tests {
         let (st, _) = crate::jobs::routes::tests::call(&app, "PUT", "/api/projects/p1/autonomous", Some(json!({ "enabled": true }))).await;
         assert_eq!(st, axum::http::StatusCode::OK);
         let v = tokio::time::timeout(Duration::from_secs(5), fine).await.unwrap().unwrap();
-        assert_eq!(v["behavior"], "allow", "{v}");
+        assert!(v["behavior"] == "allow" && v["updatedInput"]["command"].as_str().unwrap().ends_with("(npm test && echo done)"), "{v}");
         let left = s.jobs.get("p1", &jid).await.unwrap().permissions;
         assert_eq!(left.iter().map(|p| p.command.as_str()).collect::<Vec<_>>(), ["sudo ls"]);
         assert!(!risky.is_finished());
@@ -3459,6 +3488,10 @@ mod tests {
             "link/PROJECT.md".into(),
             ".claude/subprojects/new.md".into(),
             ".claude/agents/sf-reviewer.md".into(),
+            // names that are the same file where case is ignored
+            ".CLAUDE/project.md".into(),
+            ".claude/\u{17F}ubprojects/new.md".into(),
+            ".claude/\u{17F}ettings.local.json".into(),
         ] {
             let v = edit_request(&app, &s, &jid, &token, "Edit", edit(path.clone())).await.unwrap_err();
             assert!(v["behavior"] == "deny" && v["message"].as_str().unwrap().contains("read-only copy"), "{path:?}: {v}");

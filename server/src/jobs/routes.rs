@@ -435,6 +435,7 @@ async fn split(
                 j.state = JobState::Waiting;
                 j.split_from = Some(source.key.clone());
                 j.imported = source.is_imported();
+                j.unverified_text = Some(crate::guardrails::holds_unverified_text(&source));
                 j.tasks = tasks
                     .iter()
                     .map(|t| Task {

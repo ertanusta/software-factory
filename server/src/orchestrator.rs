@@ -2230,7 +2230,7 @@ async fn guardrail_gate(state: &AppState, project: &Project, job_id: &str, node:
             .update(&project.id, job_id, |j| {
                 let ok = node_still_current(j, node, round);
                 if ok {
-                    crate::guardrails::end_tainted_round(j);
+                    crate::guardrails::end_tainted_round(j, heads.is_some());
                     if heads.is_some() {
                         // Check passed; the ignored file comparison does not cover regenerated folders
                         j.push_event(tr!("Korkuluk denetimi geçti", "Guardrail check passed"), EventTone::Ok);

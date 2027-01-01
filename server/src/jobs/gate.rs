@@ -186,6 +186,10 @@ pub fn fix_task(job: &Job, check: &CheckRun) -> Task {
 pub fn rework(job: &mut Job) {
     let Some(check) = job.checks.last().cloned() else { return };
     if !check.feedback.is_empty() {
+        // An old record without outside text so far: from here on it is known
+        if job.unverified_text.is_none() && !crate::guardrails::ever_tainted(job) {
+            job.unverified_text = Some(false);
+        }
         job.feedback_rounds += 1;
         let trusted = crate::autonomous::all_trusted(&check.feedback);
         match job.taint.as_mut() {
