@@ -320,6 +320,7 @@ impl Orchestrator {
                 }
                 if let Some(st) = me.state() {
                     crate::memory::scheduler::tick(st).await;
+                    crate::doc_refresh::tick(st).await;
                 }
             }
         });

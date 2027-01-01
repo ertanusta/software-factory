@@ -705,10 +705,27 @@ pub struct PipelineSettings {
     pub memory: MemorySettings,
     /// Agent guardrails
     pub guardrails: GuardrailSettings,
+    /// Automatic refresh of the project documents
+    pub doc_refresh: DocRefresh,
     /// Computed by the server (not read): restricted-permission commands of Prompt nodes: those with
     /// banned programs (not auto-approved in a tainted round) and those outside the package manager allow
     /// list (always asked); the UI shows a warning badge
     pub ask_node_commands: Vec<String>,
+}
+
+/// Automatic refresh of PROJECT.md and the subproject documents (`crate::doc_refresh`)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DocRefresh {
+    pub enabled: bool,
+    /// Runs after this many finished jobs
+    pub jobs: u32,
+}
+
+impl Default for DocRefresh {
+    fn default() -> Self {
+        Self { enabled: false, jobs: 5 }
+    }
 }
 
 /// When memory distillation may run
@@ -775,6 +792,7 @@ impl Default for PipelineSettings {
             forward_unverified_feedback: false,
             memory: MemorySettings::default(),
             guardrails: GuardrailSettings::default(),
+            doc_refresh: DocRefresh::default(),
             ask_node_commands: vec![],
         }
     }
@@ -804,6 +822,7 @@ struct PipelineSettingsWire {
     forward_unverified_feedback: Option<bool>,
     memory: Option<MemorySettings>,
     guardrails: Option<GuardrailSettings>,
+    doc_refresh: Option<DocRefresh>,
 }
 
 impl From<PipelineSettingsWire> for PipelineSettings {
@@ -834,6 +853,7 @@ impl From<PipelineSettingsWire> for PipelineSettings {
             forward_unverified_feedback: w.forward_unverified_feedback.unwrap_or(d.forward_unverified_feedback),
             memory: w.memory.unwrap_or_default(),
             guardrails: w.guardrails.unwrap_or_default(),
+            doc_refresh: w.doc_refresh.unwrap_or_default(),
             ask_node_commands: vec![],
         }
         .with_ask_node_commands()
@@ -866,6 +886,9 @@ impl PipelineSettings {
             )));
         }
         self.key_prefix = prefix;
+        if !(1..=50).contains(&self.doc_refresh.jobs) {
+            return Err(ApiError::invalid(tr!("Belge yenileme için iş sayısı 1–50 olmalı", "The number of jobs before a document refresh must be 1–50")));
+        }
         let g = &self.guardrails;
         if !(1..=20).contains(&g.max_feedback_rounds) {
             return Err(ApiError::invalid(tr!("Dış geri bildirim tur sınırı 1–20 olmalı", "Feedback round limit must be 1–20")));
@@ -1018,6 +1041,16 @@ mod tests {
         }
         for n in [1, 10] {
             assert!(PipelineSettings { test_fix_rounds: n, ..Default::default() }.validate().is_ok());
+        }
+    }
+
+    #[test]
+    fn doc_refresh_is_off_by_default_and_limited() {
+        let p = serde_json::from_str::<PipelineSettings>("{}").unwrap();
+        assert_eq!(p.doc_refresh, DocRefresh { enabled: false, jobs: 5 });
+        for (jobs, ok) in [(0, false), (1, true), (50, true), (51, false)] {
+            let p = PipelineSettings { doc_refresh: DocRefresh { enabled: true, jobs }, ..Default::default() };
+            assert_eq!(p.validate().is_ok(), ok, "{jobs}");
         }
     }
 

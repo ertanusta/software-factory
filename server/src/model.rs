@@ -153,6 +153,9 @@ pub struct Analysis {
     #[serde(default)]
     pub workspace_applied: bool,
     pub doc_path: Option<String>,
+    /// Start of the analysis that wrote the current documents
+    #[serde(default)]
+    pub documented_at: Option<DateTime<Utc>>,
     pub error: Option<String>,
     pub cost_usd: Option<f64>,
     pub duration_ms: Option<u64>,
