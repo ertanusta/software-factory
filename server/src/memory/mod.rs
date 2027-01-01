@@ -21,6 +21,7 @@ pub mod seed_sources;
 pub mod snapshot;
 pub mod store;
 pub mod vectors;
+pub mod wiki;
 
 #[cfg(test)]
 mod eval;

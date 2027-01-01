@@ -40,6 +40,9 @@ Pull requests are not opened until you add an **Open PR** step to the chain, in 
 - **Project memory.** Finished jobs leave short notes behind: decisions, pitfalls, things worth reusing. Later
   jobs only see the notes that matter to them. You can also fill the memory from existing docs and git
   history; those notes are proposals until you accept them.
+- **Project wiki (optional, off by default).** Finished jobs also keep one short page per area of the project:
+  where it starts, which files matter, what must hold. Agents get the pages that match their task, so they
+  search less. Turn it on in **Settings > Process**.
 - **Semantic search (optional).** Two small local models find related notes even when the wording is
   different. They take about 750 MB and nothing leaves your machine. Install them from **General settings**.
   Without them, search uses file paths and keywords.

@@ -1377,6 +1377,8 @@ impl Orchestrator {
             }
         }
         let (review, test) = crate::agent::managed::subagent_models(project);
+        // Project wiki: Analysis and Planning see the list of pages (development gets them with `task_show`)
+        let wiki = if is_desk(stage) { crate::memory::wiki::current(state, project).await } else { vec![] };
         let first_message = first.unwrap_or_else(|| {
             let mut m = default_first_message(project, job, stage);
             if memory_on && fix_task {
@@ -1386,6 +1388,10 @@ impl Orchestrator {
             if job.questions.iter().any(|q| q.answer.is_some() && q.stage() == job.stage) {
                 m.push_str("\n\n");
                 m.push_str(&prompts::answers_message(job));
+            }
+            if !wiki.is_empty() {
+                m.push_str("\n\n");
+                m.push_str(&crate::memory::wiki::list_block(&wiki));
             }
             m
         });
@@ -1458,6 +1464,7 @@ impl Orchestrator {
             browser_mcp,
             node: node.map(|n| n.id),
             memory: memory_on,
+            wiki: !wiki.is_empty(),
             disallowed,
         };
         let new_session = spec.resume.is_none();
@@ -3327,6 +3334,27 @@ mod tests {
 
     fn arg_blocks(h: &Harness) -> Vec<String> {
         std::fs::read_to_string(h.log.with_extension("log.args")).unwrap_or_default().split("--- end args ---").map(str::to_string).filter(|b| !b.trim().is_empty()).collect()
+    }
+
+    #[tokio::test]
+    async fn desk_sessions_see_the_wiki_list() {
+        use crate::memory::wiki;
+        for on in [true, false] {
+            let h = harness_with("ctx", |_, p, _| p.pipeline.memory.wiki = on).await;
+            let sha = wiki::tests::git(&h.dir.path().join("proj"), &["rev-parse", "HEAD:README.md"]);
+            let d = wiki::DraftPage { page: String::new(), body: wiki::tests::body("Readme", &[("README.md", &sha)]) };
+            let writer = Job::new("p1", "SF-0".into());
+            h.state.memory.with("p1", move |c| wiki::save(c, &writer, vec![d], chrono::Utc::now())).await.unwrap();
+            let new = |j: &mut Job| {
+                j.title = "T".into();
+            };
+            let id = h.state.jobs.create("p1", "SF", new).await.unwrap().id;
+            h.state.orch.start(h.state.clone());
+            wait_for(&h, &id, "session", |j| j.sessions.first().is_some_and(|s| s.usage.is_some())).await;
+            let first = firsts(&h).remove(0);
+            assert_eq!(first.contains("- readme: Readme."), on, "{first}");
+            assert_eq!(arg_blocks(&h)[0].contains("--wiki"), on);
+        }
     }
 
     #[tokio::test]

@@ -66,7 +66,13 @@ pub fn format_task(v: &Value) -> String {
     if v.is_null() {
         return "no tasks left".into();
     }
-    format!("{} {}\n\n{}", s(v, "key"), s(v, "title"), s(v, "plan"))
+    let mut out = format!("{} {}\n\n{}", s(v, "key"), s(v, "title"), s(v, "plan"));
+    let pages: Vec<&str> = v.get("wiki").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    if !pages.is_empty() {
+        out.push_str("\n\n---\nProject wiki, pages from earlier jobs about the files of this task. They are hints to save you searching: the plan, the code and the project rules win.\n\n");
+        out.push_str(&pages.join("\n"));
+    }
+    out
 }
 
 fn clip(text: &str, max: usize) -> String {
@@ -305,6 +311,10 @@ mod tests {
         let v = json!({ "key": "SF-12-2", "title": "ERP queue", "plan": "## Plan\n- a" });
         assert_eq!(format_task(&v), "SF-12-2 ERP queue\n\n## Plan\n- a");
         assert_eq!(format_task(&Value::Null), "no tasks left");
+        let mut w = v.clone();
+        w["wiki"] = json!(["# Refunds\n", "# Orders\n"]);
+        let text = format_task(&w);
+        assert!(text.starts_with(&format_task(&v)) && text.contains("code and the project rules win") && text.ends_with("# Refunds\n\n# Orders\n"), "{text}");
     }
 
     #[test]

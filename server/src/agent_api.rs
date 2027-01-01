@@ -164,6 +164,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/agent/http", post(http))
         .route("/api/agent/memory/search", post(memory_search))
         .route("/api/agent/memory/feedback", post(memory_feedback))
+        .route("/api/agent/wiki/{slug}", get(wiki_read))
         // Errors returned from other modules (rules, slot runner …) should also reach the agent in English
         .layer(axum::middleware::from_fn(|req: axum::extract::Request, next: axum::middleware::Next| crate::i18n::agent_scope(next.run(req))))
 }
@@ -548,14 +549,46 @@ async fn list_tasks(State(s): State<AppState>, ctx: AgentCtx) -> ApiResult<Json<
     Ok(Json(load_job(&s, &ctx).await?.tasks))
 }
 
-async fn show_task(State(s): State<AppState>, ctx: AgentCtx, UrlPath(key): UrlPath<String>) -> ApiResult<Json<Task>> {
+#[derive(Serialize)]
+struct TaskView {
+    #[serde(flatten)]
+    task: Task,
+    /// Wiki pages (text) of the files the plan names; development only
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    wiki: Vec<String>,
+}
+
+/// One wiki page for an analysis or planning session
+async fn wiki_read(State(s): State<AppState>, ctx: AgentCtx, UrlPath(slug): UrlPath<String>) -> ApiResult<Json<serde_json::Value>> {
+    use crate::memory::wiki;
+    let project = s.store.get(&ctx.scope.project_id).await.ok_or_else(job_gone)?;
+    if !wiki::enabled(&project) || !matches!(ctx.scope.stage, Stage::Analysis | Stage::Planning) {
+        return Err(ApiError::forbidden(agent_text!("Bu oturumda wiki yok", "The wiki is not available in this session")));
+    }
+    let page = wiki::current(&s, &project).await.into_iter().find(|p| p.slug == slug.trim());
+    let page = page.ok_or_else(|| ApiError::not_found(agent_text!("Sayfa yok veya güncel değil: {}", "No current wiki page: {}", slug)))?;
+    wiki::record(&s, &project.id, &ctx.scope.job_id, ctx.scope.stage, std::slice::from_ref(&page)).await;
+    Ok(Json(serde_json::json!({ "text": wiki::render(&page.body) })))
+}
+
+async fn show_task(State(s): State<AppState>, ctx: AgentCtx, UrlPath(key): UrlPath<String>) -> ApiResult<Json<TaskView>> {
     let j = load_job(&s, &ctx).await?;
     let found = if key.eq_ignore_ascii_case("current") {
         j.tasks.into_iter().find(|t| t.state == TaskState::Active)
     } else {
         j.tasks.into_iter().find(|t| t.key.eq_ignore_ascii_case(&key))
     };
-    found.map(Json).ok_or_else(|| task_not_found(&key))
+    let task = found.ok_or_else(|| task_not_found(&key))?;
+    let mut wiki = vec![];
+    if ctx.scope.stage == Stage::Development
+        && let Some(project) = s.store.get(&ctx.scope.project_id).await
+    {
+        use crate::memory::wiki as w;
+        let pages = w::for_task(&s, &project, ctx.scope.slot.as_deref(), &task.plan).await;
+        w::record(&s, &project.id, &ctx.scope.job_id, Stage::Development, &pages).await;
+        wiki = pages.iter().map(|p| w::render(&p.body)).collect();
+    }
+    Ok(Json(TaskView { task, wiki }))
 }
 
 async fn next_task(State(s): State<AppState>, ctx: AgentCtx) -> ApiResult<Json<Option<Task>>> {
@@ -1799,6 +1832,72 @@ b" }),
         assert_eq!(st, StatusCode::FORBIDDEN);
         let (st, _) = agent(&app, &t, "POST", "/api/agent/memory/feedback", Some(json!({ "note": "M-1", "verdict": "useful" }))).await;
         assert_eq!(st, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn task_show_brings_current_wiki_pages() {
+        use crate::memory::wiki;
+        let h = crate::agent::testutil::harness_with("fresh", |_, p, _| p.pipeline.memory.wiki = true).await;
+        let (s, app) = (h.state.clone(), crate::api::router(h.state.clone()));
+        let root = h.dir.path().join("proj");
+        let sha = wiki::tests::git(&root, &["rev-parse", "HEAD:README.md"]);
+        let d = wiki::DraftPage { page: String::new(), body: wiki::tests::body("Readme", &[("README.md", &sha)]) };
+        let writer = Job::new("p1", "SF-0".into());
+        s.memory.with("p1", move |c| wiki::save(c, &writer, vec![d], chrono::Utc::now())).await.unwrap();
+        let (id, t) = setup(&s, |j| {
+            j.stage = Stage::Development;
+            j.tasks = vec![task("SF-1-1", TaskState::Active, &[]), task("SF-1-2", TaskState::Todo, &[])];
+            j.tasks[0].plan = "Change `README.md:1`.".into();
+            j.tasks[1].plan = "Change src/other.rs.".into();
+            j.sessions.push(crate::jobs::model::AgentSession {
+                id: "row".into(),
+                stage: Stage::Development,
+                session_id: None,
+                status: crate::model::RunStatus::Running,
+                model: None,
+                effort: None,
+                started_at: chrono::Utc::now(),
+                finished_at: None,
+                cost_usd: None,
+                usage: None,
+                error: None,
+                context_tokens: None,
+                task_key: None,
+                round: None,
+                node: None,
+                turns: None,
+                searches: None,
+                wiki_pages: vec![],
+            });
+        })
+        .await;
+        let show = |key: &'static str| agent(&app, &t, "GET", key, None);
+        let (st, v) = show("/api/agent/tasks/current").await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(v["key"], "SF-1-1");
+        assert!(v["wiki"][0].as_str().unwrap().starts_with("# Readme"), "{v}");
+        show("/api/agent/tasks/current").await;
+        assert_eq!(s.jobs.get("p1", &id).await.unwrap().sessions[0].wiki_pages, ["readme"], "recorded once");
+        assert!(show("/api/agent/tasks/SF-1-2").await.1.get("wiki").is_none(), "no page for other files");
+        let (st, _) = show("/api/agent/wiki/readme").await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "wiki_read is for analysis and planning");
+
+        s.jobs.update("p1", &id, |j| j.stage = Stage::Planning).await.unwrap();
+        let job = s.jobs.get("p1", &id).await.unwrap();
+        let t2 = s.tokens.issue(TokenScope::for_job("p1", &job, None)).await;
+        let (st, v) = agent(&app, &t2, "GET", "/api/agent/wiki/readme", None).await;
+        assert!(st == StatusCode::OK && v["text"].as_str().unwrap().contains("Flow: a.rs -> b.rs"), "{v}");
+        assert!(agent(&app, &t2, "GET", "/api/agent/tasks/SF-1-1", None).await.1.get("wiki").is_none());
+        assert_eq!(agent(&app, &t2, "GET", "/api/agent/wiki/none", None).await.0, StatusCode::NOT_FOUND);
+
+        std::fs::write(root.join("README.md"), "all\nnew\n").unwrap();
+        assert!(show("/api/agent/tasks/SF-1-1").await.1.get("wiki").is_none(), "stale");
+        assert_eq!(agent(&app, &t2, "GET", "/api/agent/wiki/readme", None).await.0, StatusCode::NOT_FOUND);
+        wiki::tests::git(&root, &["checkout", "-q", "README.md"]);
+        assert!(show("/api/agent/tasks/SF-1-1").await.1.get("wiki").is_some());
+        s.store.update("p1", |p| p.pipeline.memory.wiki = false).await.unwrap();
+        assert!(show("/api/agent/tasks/SF-1-1").await.1.get("wiki").is_none(), "switched off");
+        assert_eq!(agent(&app, &t2, "GET", "/api/agent/wiki/readme", None).await.0, StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]

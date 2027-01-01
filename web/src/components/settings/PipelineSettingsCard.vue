@@ -342,6 +342,26 @@ async function save() {
             </select>
           </span>
         </li>
+        <li class="row" :class="!memory.enabled && 'opacity-60'">
+          <span class="row-text">
+            <span class="row-title">{{ t('pipeline.wiki') }}</span>
+            <span class="field-hint">{{ t('pipeline.wikiHint') }}</span>
+          </span>
+          <span class="row-control">
+            <button
+              type="button"
+              role="switch"
+              :aria-checked="!!memory.wiki && memory.enabled"
+              :aria-label="t('pipeline.wiki')"
+              :disabled="!memory.enabled"
+              class="flex h-4 w-7 shrink-0 items-center rounded-full p-0.5 transition-colors disabled:cursor-not-allowed"
+              :class="memory.wiki && memory.enabled ? 'bg-primary' : 'bg-muted'"
+              @click="setMemory({ wiki: !memory.wiki })"
+            >
+              <span class="size-3 rounded-full bg-background shadow transition-transform" :class="memory.wiki && memory.enabled && 'translate-x-3'" />
+            </button>
+          </span>
+        </li>
         <li class="row">
           <label for="pl-prefix" class="row-text">
             <span class="row-title">{{ t('pipeline.keyPrefix') }}</span>

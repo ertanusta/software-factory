@@ -2,7 +2,7 @@
 // Project > Memory: note search + distillation queue; health, rule proposals and glossary tabs (?tab=)
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { BookA, HeartPulse, Lightbulb, NotebookText } from 'lucide-vue-next'
+import { BookA, BookOpenText, HeartPulse, Lightbulb, NotebookText } from 'lucide-vue-next'
 import { api } from '@/api'
 import { t } from '@/i18n'
 import { appState, upsertProject } from '@/stores/app'
@@ -16,6 +16,7 @@ import SeedProposalsCard from '@/components/memory/SeedProposalsCard.vue'
 import MemoryHealthCard from '@/components/memory/MemoryHealthCard.vue'
 import RuleProposalsCard from '@/components/memory/RuleProposalsCard.vue'
 import GlossaryCard from '@/components/memory/GlossaryCard.vue'
+import WikiCard from '@/components/memory/WikiCard.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -25,6 +26,7 @@ const enabled = computed(() => (project.value ? memoryEnabled(project.value) : t
 
 const TABS = [
   { id: 'notes', icon: NotebookText },
+  { id: 'wiki', icon: BookOpenText },
   { id: 'health', icon: HeartPulse },
   { id: 'proposals', icon: Lightbulb },
   { id: 'glossary', icon: BookA },
@@ -100,6 +102,7 @@ watch(id, load)
             <SeedCard :project-id="id" :enabled="enabled" @pending="seedPending = $event" />
           </div>
         </div>
+        <WikiCard v-else-if="tab === 'wiki'" :project-id="id" :enabled="enabled && (project.pipeline.memory?.wiki ?? false)" />
         <MemoryHealthCard v-else-if="tab === 'health'" :project-id="id" />
         <div v-else-if="tab === 'proposals'" class="space-y-3">
           <SeedProposalsCard :project-id="id" @changed="loadCounts" />

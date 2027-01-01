@@ -315,17 +315,33 @@ const MEMORY_TOOLS: &[Tool] = &[
     },
 ];
 
+/// Only in Analysis and Planning sessions of a project that has current wiki pages (`--wiki`)
+const WIKI_TOOLS: &[Tool] = &[Tool {
+    name: "wiki_read",
+    stages: A | P,
+    description: "Read one page of the project wiki (ids are listed in the first message).",
+    schema: || obj(json!({ "page": { "type": "string", "description": "Page id" } }), &["page"]),
+}];
+
+/// Optional tool groups of the session
+#[derive(Clone, Copy, Default)]
+pub struct Extra {
+    pub memory: bool,
+    pub wiki: bool,
+}
+
 /// Request timeout (s) for tests and long work
 const SLOW_SECS: u64 = 3600;
 
-/// The stage's tools (and memory tools if memory is on)
-fn visible(stage: Stage, memory: bool) -> impl Iterator<Item = &'static Tool> {
-    let extra: &'static [Tool] = if memory { MEMORY_TOOLS } else { &[] };
-    TOOLS.iter().chain(extra.iter()).filter(move |t| t.stages & stage.bit() != 0)
+/// The stage's tools and the optional groups
+fn visible(stage: Stage, extra: Extra) -> impl Iterator<Item = &'static Tool> {
+    let memory: &'static [Tool] = if extra.memory { MEMORY_TOOLS } else { &[] };
+    let wiki: &'static [Tool] = if extra.wiki { WIKI_TOOLS } else { &[] };
+    TOOLS.iter().chain(memory).chain(wiki).filter(move |t| t.stages & stage.bit() != 0)
 }
 
-pub fn tools_for(stage: Stage, memory: bool) -> Vec<Value> {
-    visible(stage, memory)
+pub fn tools_for(stage: Stage, extra: Extra) -> Vec<Value> {
+    visible(stage, extra)
         .map(|t| json!({ "name": t.name, "description": t.description, "inputSchema": (t.schema)() }))
         .collect()
 }
@@ -339,8 +355,8 @@ fn need<'a>(args: &'a Value, key: &str) -> Result<&'a str, CliError> {
 }
 
 /// Forwards the tool call to the server; returns the text result.
-pub fn call(c: &Client, stage: Stage, memory: bool, name: &str, args: &Value) -> Result<String, CliError> {
-    if !visible(stage, memory).any(|t| t.name == name) {
+pub fn call(c: &Client, stage: Stage, extra: Extra, name: &str, args: &Value) -> Result<String, CliError> {
+    if !visible(stage, extra).any(|t| t.name == name) {
         return Err(CliError::Usage(format!("unknown tool: {name}")));
     }
     let key_path = |k: Option<&str>| k.unwrap_or("current").to_string();
@@ -455,6 +471,13 @@ pub fn call(c: &Client, stage: Stage, memory: bool, name: &str, args: &Value) ->
             let body = json!({ "question": need(args, "question")?, "files": args.get("files").cloned().unwrap_or(json!([])), "kinds": args.get("kinds").cloned().unwrap_or(json!([])) });
             Ok(format::format_memory(&c.post_slow("/api/agent/memory/search", Some(&body), 90)?))
         }
+        "wiki_read" => {
+            let page = need(args, "page")?;
+            if !page.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+                return Err(CliError::Usage(format!("invalid page id: {page}")));
+            }
+            Ok(c.get(&format!("/api/agent/wiki/{page}"))?["text"].as_str().unwrap_or_default().to_string())
+        }
         "memory_feedback" => {
             let note = need(args, "note")?;
             c.post("/api/agent/memory/feedback", Some(&json!({ "note": note, "verdict": need(args, "verdict")? })))?;
@@ -471,7 +494,7 @@ pub fn call(c: &Client, stage: Stage, memory: bool, name: &str, args: &Value) ->
 const DEFAULT_PROTOCOL: &str = "2025-06-18";
 
 /// Handles a single JSON-RPC message; `None` for notifications.
-pub fn handle(c: &Client, stage: Stage, memory: bool, msg: &Value) -> Option<Value> {
+pub fn handle(c: &Client, stage: Stage, extra: Extra, msg: &Value) -> Option<Value> {
     let id = msg.get("id").cloned().filter(|i| !i.is_null())?;
     let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
     let params = msg.get("params").cloned().unwrap_or(Value::Null);
@@ -482,11 +505,11 @@ pub fn handle(c: &Client, stage: Stage, memory: bool, msg: &Value) -> Option<Val
             "serverInfo": { "name": "sf", "version": env!("CARGO_PKG_VERSION") }
         }),
         "ping" => json!({}),
-        "tools/list" => json!({ "tools": tools_for(stage, memory) }),
+        "tools/list" => json!({ "tools": tools_for(stage, extra) }),
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            let (text, is_error) = match call(c, stage, memory, name, &args) {
+            let (text, is_error) = match call(c, stage, extra, name, &args) {
                 Ok(t) => (t, false),
                 Err(CliError::Failed(t)) => (t, true),
                 Err(e) => (format!("error: {}", e.message()), true),
@@ -498,7 +521,7 @@ pub fn handle(c: &Client, stage: Stage, memory: bool, msg: &Value) -> Option<Val
     Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
 }
 
-pub fn serve(c: &Client, stage: Stage, memory: bool) {
+pub fn serve(c: &Client, stage: Stage, extra: Extra) {
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
     for line in stdin.lock().lines() {
@@ -507,7 +530,7 @@ pub fn serve(c: &Client, stage: Stage, memory: bool) {
             continue;
         }
         let reply = match serde_json::from_str::<Value>(&line) {
-            Ok(msg) => handle(c, stage, memory, &msg),
+            Ok(msg) => handle(c, stage, extra, &msg),
             Err(e) => Some(json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": format!("parse error: {e}") } })),
         };
         if let Some(r) = reply
@@ -522,8 +545,10 @@ pub fn serve(c: &Client, stage: Stage, memory: bool) {
 mod tests {
     use super::*;
 
+    const MEM: Extra = Extra { memory: true, wiki: false };
+
     fn names(stage: Stage) -> Vec<String> {
-        tools_for(stage, false).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
+        tools_for(stage, Extra::default()).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
     }
 
     #[test]
@@ -553,26 +578,26 @@ mod tests {
         for s in [Stage::Analysis, Stage::Planning, Stage::Development, Stage::Test] {
             assert!(!names(s).contains(&"node_result".to_string()), "{s:?}");
         }
-        let nr = tools_for(Stage::Chain, false).into_iter().find(|t| t["name"] == "node_result").unwrap();
+        let nr = tools_for(Stage::Chain, Extra::default()).into_iter().find(|t| t["name"] == "node_result").unwrap();
         assert_eq!(nr["inputSchema"]["required"], json!(["passed", "summary", "failures"]));
     }
 
     #[test]
     fn ask_requires_handoff_in_schema() {
-        let ask = tools_for(Stage::Analysis, false).into_iter().find(|t| t["name"] == "ask").unwrap();
+        let ask = tools_for(Stage::Analysis, Extra::default()).into_iter().find(|t| t["name"] == "ask").unwrap();
         assert_eq!(ask["inputSchema"]["required"], json!(["questions", "handoff"]));
         assert_eq!(ask["inputSchema"]["properties"]["questions"]["maxItems"], 5);
     }
 
     #[test]
     fn tool_text_is_english() {
-        let all = serde_json::to_string(&[tools_for(Stage::Analysis, false), tools_for(Stage::Planning, false), tools_for(Stage::Development, false), tools_for(Stage::Test, false), tools_for(Stage::Chain, false)]).unwrap();
+        let all = serde_json::to_string(&[tools_for(Stage::Analysis, Extra::default()), tools_for(Stage::Planning, Extra::default()), tools_for(Stage::Development, Extra::default()), tools_for(Stage::Test, Extra::default()), tools_for(Stage::Chain, Extra::default())]).unwrap();
         assert!(!all.chars().any(|c| "ğşıçöüĞŞİÇÖÜ".contains(c)));
     }
 
     #[test]
     fn memory_tools_only_with_flag() {
-        let mem = |s: Stage, on: bool| tools_for(s, on).iter().map(|t| t["name"].as_str().unwrap().to_string()).filter(|n| n.starts_with("memory_")).collect::<Vec<_>>();
+        let mem = |s: Stage, on: bool| tools_for(s, Extra { memory: on, wiki: false }).iter().map(|t| t["name"].as_str().unwrap().to_string()).filter(|n| n.starts_with("memory_")).collect::<Vec<_>>();
         assert!(mem(Stage::Planning, false).is_empty());
         assert_eq!(mem(Stage::Planning, true), ["memory_search", "memory_feedback"]);
         assert_eq!(mem(Stage::Analysis, true).len(), 2);
@@ -580,26 +605,36 @@ mod tests {
         assert!(mem(Stage::Test, true).is_empty());
         assert!(mem(Stage::Chain, true).is_empty());
         let c = Client::new("http://127.0.0.1:1", Some("t".into()));
-        let e = call(&c, Stage::Planning, false, "memory_search", &json!({ "question": "x" })).unwrap_err();
+        let e = call(&c, Stage::Planning, Extra::default(), "memory_search", &json!({ "question": "x" })).unwrap_err();
         assert!(e.message().contains("unknown tool"), "{}", e.message());
-        let all = serde_json::to_string(&tools_for(Stage::Planning, true)).unwrap();
+        let all = serde_json::to_string(&tools_for(Stage::Planning, MEM)).unwrap();
         assert!(!all.chars().any(|c| "ğşıçöüĞŞİÇÖÜ".contains(c)));
+    }
+
+    #[test]
+    fn wiki_tool_only_at_the_desk_and_with_flag() {
+        let has = |s: Stage, wiki: bool| tools_for(s, Extra { memory: true, wiki }).iter().any(|t| t["name"] == "wiki_read");
+        assert!(has(Stage::Analysis, true) && has(Stage::Planning, true));
+        assert!(!has(Stage::Planning, false) && !has(Stage::Development, true) && !has(Stage::Test, true) && !has(Stage::Chain, true));
+        let c = Client::new("http://127.0.0.1:1", Some("t".into()));
+        let e = call(&c, Stage::Planning, Extra { memory: false, wiki: true }, "wiki_read", &json!({ "page": "../job" })).unwrap_err();
+        assert!(e.message().contains("invalid page id"), "{}", e.message());
     }
 
     #[test]
     fn protocol_basics() {
         let c = Client::new("http://127.0.0.1:1", Some("t".into()));
-        let init = handle(&c, Stage::Analysis, false, &json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-03-26" } })).unwrap();
+        let init = handle(&c, Stage::Analysis, Extra::default(), &json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-03-26" } })).unwrap();
         assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
-        assert!(handle(&c, Stage::Analysis, false, &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).is_none());
-        let unknown = handle(&c, Stage::Analysis, false, &json!({ "jsonrpc": "2.0", "id": 2, "method": "x" })).unwrap();
+        assert!(handle(&c, Stage::Analysis, Extra::default(), &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).is_none());
+        let unknown = handle(&c, Stage::Analysis, Extra::default(), &json!({ "jsonrpc": "2.0", "id": 2, "method": "x" })).unwrap();
         assert_eq!(unknown["error"]["code"], -32601);
     }
 
     #[test]
     fn errors_are_tool_errors_not_crashes() {
         let c = Client::new("http://127.0.0.1:1", Some("t".into()));
-        let call = |name: &str, args: Value| handle(&c, Stage::Analysis, false, &json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": name, "arguments": args } })).unwrap();
+        let call = |name: &str, args: Value| handle(&c, Stage::Analysis, Extra::default(), &json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": name, "arguments": args } })).unwrap();
         // Another stage's tool is rejected
         let r = call("commit", json!({ "message": "x" }));
         assert_eq!(r["result"]["isError"], true);

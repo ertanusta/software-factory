@@ -117,6 +117,9 @@ enum Cmd {
         /// Also serve the project memory tools (memory_search, memory_feedback)
         #[arg(long)]
         memory: bool,
+        /// Also serve the project wiki tool (wiki_read)
+        #[arg(long)]
+        wiki: bool,
     },
     /// Auto-memory tools
     Memory {
@@ -545,9 +548,9 @@ fn main() {
     if let Cmd::BrowserMcp { dir, cmd } = &cli.command {
         browser_mcp(dir, cmd);
     }
-    if let Cmd::Mcp { stage, memory } = cli.command {
+    if let Cmd::Mcp { stage, memory, wiki } = cli.command {
         match agent_client(&cli) {
-            Ok(c) => mcp::serve(&c, stage, memory),
+            Ok(c) => mcp::serve(&c, stage, mcp::Extra { memory, wiki }),
             Err(e) => {
                 eprintln!("error: {}", e.message());
                 std::process::exit(e.exit_code());

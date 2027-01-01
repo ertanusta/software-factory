@@ -565,6 +565,11 @@ export interface AgentSession {
   taskKey?: string | null
   /** Node of the chain Prompt node session */
   node?: string | null
+  /** Replies of the main agent, and Read/Grep/Glob calls with subagents (absent in old records) */
+  turns?: number
+  searches?: number
+  /** Wiki pages given to the session */
+  wikiPages?: string[]
 }
 
 export interface JobEvent {
@@ -892,6 +897,26 @@ export interface MemorySettings {
   enabled: boolean
   /** When distilling runs: always when there are no jobs, or only outside working hours */
   window: 'always' | 'offHours'
+  /** Project wiki (absent in old responses: off) */
+  wiki?: boolean
+}
+
+/** One area of the project, written by the distiller after a job */
+export interface WikiPage {
+  id: number
+  slug: string
+  title: string
+  summary: string
+  flow: string
+  files: { repo: string; path: string; role: string }[]
+  rules: { text: string; source: string }[]
+  affects: string
+  jobKey: string
+  createdAt: string
+  updatedAt: string
+  canUndo: boolean
+  /** Its files changed too much: not given to agents */
+  stale: boolean
 }
 
 export type NoteKind = 'pitfall' | 'decision' | 'summary' | 'reuse' | 'review_finding' | 'test_finding'

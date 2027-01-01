@@ -14,6 +14,7 @@ use super::claude::{self, Call};
 use super::package::{self, PackageInput};
 use super::search::{self, Query};
 use super::store::{self, NewNote, NoteFile, NoteKind, NoteStatus, Origin};
+use super::wiki;
 use crate::api::AppState;
 use crate::jobs::model::{ChangedSource, Job, RepoChanges, Stage};
 
@@ -33,21 +34,20 @@ Rules:
 - replaces: when a note corrects or updates one of the "Similar existing notes", set it to that note's id (for example "M-12"); otherwise an empty string.
 - glossary: suggest entries only for new Turkish domain terms that appear in the job, with their English equivalent and an optional short note.
 - Notes are hints for later work, not rules: code and project rules win over them.
-
-The job package follows.
-
 "#;
 
-pub fn prompt(package: &str) -> String {
-    format!("{INSTRUCTIONS}{package}")
+/// `wiki`: the job also writes wiki pages
+pub fn prompt(package: &str, wiki: bool) -> String {
+    let pages = if wiki { super::wiki::INSTRUCTIONS } else { "" };
+    format!("{INSTRUCTIONS}{pages}\nThe job package follows.\n\n{package}")
 }
 
-pub fn retry_prompt(package: &str, previous: &Value, errors: &[String]) -> String {
+pub fn retry_prompt(package: &str, wiki: bool, previous: &Value, errors: &[String]) -> String {
     let prev = serde_json::to_string_pretty(previous).unwrap_or_default();
     let errs: String = errors.iter().map(|e| format!("- {e}\n")).collect();
     format!(
         "{}\n\n## Your previous output\n{prev}\n\n## Problems found\n{errs}\nReturn the complete corrected JSON (all notes and glossary entries).",
-        prompt(package)
+        prompt(package, wiki)
     )
 }
 
@@ -244,6 +244,13 @@ pub fn write(c: &mut Connection, job: &Job, d: &Draft, files_known: bool, now: D
     write_tainted(c, job, d, files_known, false, now)
 }
 
+/// Whether the job worked with text from outside the project
+fn job_tainted(job: &Job) -> bool {
+    job.tasks.iter().any(|t| t.tainted)
+        || job.taint.is_some()
+        || job.checks.iter().any(|c| !c.feedback.is_empty() || super::package::legacy_external_block(c))
+}
+
 /// `inputs_tainted`: one of the similar notes given to the distiller has a tainted source (the taint
 /// passes to the new note)
 pub fn write_tainted(c: &mut Connection, job: &Job, d: &Draft, files_known: bool, inputs_tainted: bool, now: DateTime<Utc>) -> anyhow::Result<Vec<i64>> {
@@ -252,10 +259,7 @@ pub fn write_tainted(c: &mut Connection, job: &Job, d: &Draft, files_known: bool
         "UPDATE notes SET status = 'superseded', updated_at = ?2 WHERE job_id = ?1 AND origin = 'auto' AND status IN ('active','suspect')",
         rusqlite::params![job.id, now.to_rfc3339()],
     )?;
-    let job_tainted = job.tasks.iter().any(|t| t.tainted)
-        || job.taint.is_some()
-        || job.checks.iter().any(|c| !c.feedback.is_empty() || super::package::legacy_external_block(c));
-    let job_tainted = job_tainted || inputs_tainted;
+    let job_tainted = job_tainted(job) || inputs_tainted;
     let mut ids = vec![];
     for n in &d.notes {
         let kind = NoteKind::parse(&n.kind).ok_or_else(|| anyhow::anyhow!("unknown kind {:?}", n.kind))?;
@@ -343,27 +347,51 @@ pub async fn run(state: &AppState, project_id: &str, job_id: &str) -> Outcome {
         Err(e) => return Outcome::Failed { error: format!("{e:#}"), kind: store::ErrorKind::Storage, cost: None, attempts: 0 },
     };
     let similar: Vec<_> = similar.into_iter().filter(|s| !s.from_archive).collect();
+    // Text from outside the project must not reach a wiki page: a tainted job writes none, and tainted notes
+    // are left out of the package of a job that does
+    let wiki_pages = if wiki::enabled(&project) && !job_tainted(&job) && changed.is_some() {
+        let files = changed.iter().flatten().flat_map(|r| r.files.iter().map(|f| (r.repo.clone(), f.clone()))).collect();
+        match state.memory.with(project_id, move |c| wiki::touched(c, &files)).await {
+            Ok(p) => Some(p),
+            Err(e) => {
+                tracing::warn!("wiki: could not read pages, none are written: {e:#}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let similar: Vec<_> = similar.into_iter().filter(|s| wiki_pages.is_none() || !s.note.source_tainted).collect();
+    let note_labels: HashSet<String> = similar.iter().map(|s| s.note.label.clone()).collect();
     let replaceable = replaceable_ids(&similar);
-    let pkg = package::build(&PackageInput { job: &job, changed: changed.as_deref(), similar: &similar, glossary: &glossary, requester });
+    let pkg = package::build(&PackageInput { job: &job, changed: changed.as_deref(), similar: &similar, glossary: &glossary, requester, wiki: wiki_pages.as_deref() });
     let names = pkg.roles.names();
     let ctx = AuditCtx { changed: changed.as_deref(), replaceable: &replaceable, names: &names };
 
     let cfg = state.memory.config().clone();
     let work = state.memory.work_dir();
-    let sch = schema();
+    let mut sch = schema();
+    if wiki_pages.is_some() {
+        sch["properties"]["pages"] = wiki::schema();
+        sch["required"] = json!(["notes", "glossary", "pages"]);
+    }
     let mut cost = None;
     let mut previous: Option<(Value, Vec<String>)> = None;
     for attempt in 1..=MAX_ATTEMPTS {
         let p = match &previous {
-            None => prompt(&pkg.text),
-            Some((v, errs)) => retry_prompt(&pkg.text, v, errs),
+            None => prompt(&pkg.text, wiki_pages.is_some()),
+            Some((v, errs)) => retry_prompt(&pkg.text, wiki_pages.is_some(), v, errs),
         };
         let reply = match claude::structured(&cfg, &work, Call { model: &cfg.distill_model, prompt: &p, schema: &sch, timeout: cfg.distill_timeout }).await {
             Ok(r) => r,
             Err(e) => return Outcome::Failed { error: format!("{e:#}"), kind: store::ErrorKind::Agent, cost, attempts: attempt },
         };
         add_cost(&mut cost, reply.cost);
-        let errs = match serde_json::from_value::<Draft>(reply.value.clone()) {
+        let (pages, page_errs) = match &wiki_pages {
+            Some(known) => wiki::accept(&reply.value["pages"], &wiki::CheckCtx { project: &project, job: &job, known, notes: &note_labels, names: &names }).await,
+            None => Default::default(),
+        };
+        let mut errs = match serde_json::from_value::<Draft>(reply.value.clone()) {
             Ok(mut d) => {
                 let errs = audit(&d, &ctx);
                 if errs.is_empty() {
@@ -389,6 +417,18 @@ pub async fn run(state: &AppState, project_id: &str, job_id: &str) -> Outcome {
                             Ok(ids)
                         })
                         .await;
+                    // Pages are extra: their problems never cost the job its notes, nor another Claude call
+                    if written.is_ok() {
+                        if !page_errs.is_empty() {
+                            tracing::info!(job = %job.key, "wiki: pages dropped: {}", page_errs.join("; "));
+                        }
+                        let job2 = job.clone();
+                        if !pages.is_empty()
+                            && let Err(e) = state.memory.with(project_id, move |c| wiki::save(c, &job2, pages, Utc::now())).await
+                        {
+                            tracing::warn!(job = %job.key, "wiki: could not save pages: {e:#}");
+                        }
+                    }
                     return match written {
                         Ok(notes) => Outcome::Done { notes, cost, attempts: attempt },
                         Err(e) => Outcome::Failed { error: format!("{e:#}"), kind: store::ErrorKind::Storage, cost, attempts: attempt },
@@ -398,6 +438,7 @@ pub async fn run(state: &AppState, project_id: &str, job_id: &str) -> Outcome {
             }
             Err(e) => vec![format!("output does not match the schema: {e}")],
         };
+        errs.extend(page_errs);
         previous = Some((reply.value, errs));
     }
     let errs = previous.map(|p| p.1).unwrap_or_default();
@@ -432,7 +473,7 @@ mod tests {
 
     #[test]
     fn prompt_is_english_and_contains_package() {
-        let p = prompt("PACKAGE-BODY");
+        let p = prompt("PACKAGE-BODY", false);
         assert!(p.ends_with("PACKAGE-BODY"));
         let instr = &p[..p.len() - "PACKAGE-BODY".len()];
         assert!(!instr.chars().any(|c| "ığşİĞŞ".contains(c)), "instructions must be English");
@@ -627,6 +668,87 @@ mod tests {
         assert_eq!(files, vec![NoteFile { repo: ".".into(), path: "f.txt".into() }]);
         let terms = h.state.memory.with("p1", |c| store::list_terms(c)).await.unwrap();
         assert_eq!(terms[0].english, "minor unit");
+    }
+
+    fn with_pages(reply: &str, file: &str) -> String {
+        let mut v: Value = serde_json::from_str(reply).unwrap();
+        v["pages"] = json!([{ "page": "", "title": "Orders", "summary": "Lists orders.", "flow": "", "files": [{ "repo": ".", "path": file, "role": "list" }], "rules": [], "affects": "" }]);
+        v.to_string()
+    }
+
+    async fn wiki_on(h: &crate::agent::testutil::Harness) {
+        h.state.store.update("p1", |p| p.pipeline.memory.wiki = true).await.unwrap();
+    }
+
+    async fn pages(h: &crate::agent::testutil::Harness) -> Vec<wiki::Page> {
+        h.state.memory.with("p1", |c| wiki::list(c)).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn run_writes_and_updates_wiki_pages() {
+        let first = with_pages(VALID, "README.md");
+        let second = first.replace(r#""page":"""#, r#""page":"orders""#).replace("Lists orders.", "Lists and exports orders.");
+        let (h, fake) = harness(&[&first, &second]).await;
+        wiki_on(&h).await;
+        let id = done_job(&h, Some(vec!["README.md", "f.txt"])).await;
+        let Outcome::Done { attempts: 1, .. } = run(&h.state, "p1", &id).await else { panic!() };
+        let id2 = done_job(&h, Some(vec!["README.md", "f.txt"])).await;
+        let Outcome::Done { attempts: 1, .. } = run(&h.state, "p1", &id2).await else { panic!() };
+        let p = pages(&h).await;
+        assert_eq!((p.len(), p[0].body.summary.as_str(), p[0].can_undo), (1, "Lists and exports orders.", true));
+        let calls = fake_calls(fake.path());
+        assert!(calls[0][1].contains("Wiki pages (\"pages\")") && calls[0][1].contains("## Existing wiki pages\nnone"));
+        assert!(calls[1][1].contains("Page id: orders"), "the second job sees the page of its files");
+        assert!(calls[0].iter().any(|a| a.contains(r#""required":["notes","glossary","pages"]"#)));
+    }
+
+    #[tokio::test]
+    async fn bad_wiki_page_costs_neither_notes_nor_a_call() {
+        let (h, fake) = harness(&[&with_pages(VALID, "missing.rs")]).await;
+        wiki_on(&h).await;
+        let id = done_job(&h, Some(vec!["f.txt"])).await;
+        let Outcome::Done { notes, attempts, .. } = run(&h.state, "p1", &id).await else { panic!() };
+        assert_eq!((notes.len(), attempts, fake_calls(fake.path()).len()), (2, 1, 1));
+        assert!(pages(&h).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn no_wiki_when_off_or_tainted() {
+        let (h, fake) = harness(&[&with_pages(VALID, "README.md")]).await;
+        let id = done_job(&h, Some(vec!["README.md", "f.txt"])).await;
+        run(&h.state, "p1", &id).await;
+        wiki_on(&h).await;
+        let id = done_job(&h, Some(vec!["README.md", "f.txt"])).await;
+        h.state
+            .jobs
+            .update("p1", &id, |j| j.taint = Some(crate::guardrails::model::Taint { since: Utc::now(), wait_node: String::new(), bases: vec![], snapshot: None, reestablished: false, session_started: false }))
+            .await
+            .unwrap();
+        let Outcome::Done { .. } = run(&h.state, "p1", &id).await else { panic!() };
+        assert!(pages(&h).await.is_empty());
+        for c in fake_calls(fake.path()) {
+            assert!(!c.iter().any(|a| a.contains("wiki")), "the call is the same as without the wiki");
+        }
+    }
+
+    #[tokio::test]
+    async fn tainted_notes_stay_out_of_a_wiki_package() {
+        let (h, fake) = harness(&[VALID]).await;
+        wiki_on(&h).await;
+        h.state
+            .memory
+            .with("p1", |c| {
+                let mut n = note(NoteKind::Pitfall, "CSV export outside text.", &["f.txt"], Some("old"), Origin::Auto);
+                n.source_tainted = true;
+                store::insert_note(c, &n, Utc::now())?;
+                store::insert_note(c, &note(NoteKind::Pitfall, "CSV export own text.", &["f.txt"], Some("old"), Origin::Auto), Utc::now())
+            })
+            .await
+            .unwrap();
+        let id = done_job(&h, Some(vec!["f.txt"])).await;
+        run(&h.state, "p1", &id).await;
+        let p = &fake_calls(fake.path())[0][1];
+        assert!(p.contains("CSV export own text.") && !p.contains("CSV export outside text."));
     }
 
     #[tokio::test]

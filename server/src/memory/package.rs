@@ -239,6 +239,8 @@ pub struct PackageInput<'a> {
     pub similar: &'a [Scored],
     pub glossary: &'a [Term],
     pub requester: Vec<String>,
+    /// Existing wiki pages of the job's files; `None`: no pages are written for this job
+    pub wiki: Option<&'a [super::wiki::Page]>,
 }
 
 pub struct Package {
@@ -406,6 +408,7 @@ fn sections(input: &PackageInput) -> Vec<(&'static str, String)> {
 
     out.push(("Spec", j.spec.as_deref().map(|s| clip(s.trim(), MAX_SPEC)).unwrap_or_else(|| "none".into())));
 
+    let plan_limit = if input.wiki.is_some() { super::wiki::plan_limit(j) } else { MAX_TASK_PLAN };
     let mut plan = String::new();
     for t in &j.tasks {
         let state = format!("{:?}", t.state).to_lowercase();
@@ -413,7 +416,7 @@ fn sections(input: &PackageInput) -> Vec<(&'static str, String)> {
         plan.push_str(&format!("- {} {} [{state}]{fix}\n", t.key, t.title));
         // Plans of fix/tainted tasks may contain forwarded external notes: they do not enter the bundle
         if !t.plan.trim().is_empty() && !t.fix && !t.tainted {
-            plan.push_str(&format!("  plan: {}\n", clip(t.plan.trim(), MAX_TASK_PLAN).replace('\n', "\n  ")));
+            plan.push_str(&format!("  plan: {}\n", clip(t.plan.trim(), plan_limit).replace('\n', "\n  ")));
         }
         if let Some(n) = t.note.as_deref().filter(|n| !n.trim().is_empty() && !t.fix && !t.tainted) {
             plan.push_str(&format!("  note: {}\n", n.trim()));
@@ -438,6 +441,10 @@ fn sections(input: &PackageInput) -> Vec<(&'static str, String)> {
         }
     };
     out.push(("Changed files", files));
+
+    if let Some(pages) = input.wiki {
+        out.push(("Existing wiki pages", if pages.is_empty() { "none".into() } else { super::wiki::package_section(pages) }));
+    }
 
     let mut sim = String::new();
     for s in input.similar {
@@ -597,7 +604,7 @@ mod tests {
     }
 
     fn input(j: &Job) -> PackageInput<'_> {
-        PackageInput { job: j, changed: Some(&[]), similar: &[], glossary: &[], requester: vec![] }
+        PackageInput { job: j, changed: Some(&[]), similar: &[], glossary: &[], requester: vec![], wiki: None }
     }
 
     fn event(text: &str) -> JobEvent {

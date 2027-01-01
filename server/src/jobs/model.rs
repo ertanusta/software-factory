@@ -672,6 +672,8 @@ pub enum DistillWindow {
 pub struct MemorySettings {
     pub enabled: bool,
     pub window: DistillWindow,
+    /// Project wiki (`memory::wiki`): written after jobs, given to agents
+    pub wiki: bool,
 }
 
 /// Guardrail settings against external feedback
@@ -693,7 +695,7 @@ impl Default for GuardrailSettings {
 
 impl Default for MemorySettings {
     fn default() -> Self {
-        Self { enabled: true, window: DistillWindow::Always }
+        Self { enabled: true, window: DistillWindow::Always, wiki: false }
     }
 }
 
@@ -1037,10 +1039,10 @@ mod tests {
     #[test]
     fn legacy_pipeline_has_memory_defaults() {
         let p = serde_json::from_str::<PipelineSettings>("{}").unwrap();
-        assert!(p.memory.enabled);
+        assert!(p.memory.enabled && !p.memory.wiki);
         assert_eq!(p.memory.window, DistillWindow::Always);
         let p = serde_json::from_str::<PipelineSettings>(r#"{"memory":{}}"#).unwrap();
-        assert!(p.memory.enabled);
+        assert!(p.memory.enabled && !p.memory.wiki);
     }
 
     #[test]
@@ -1049,7 +1051,7 @@ mod tests {
         assert!(!p.memory.enabled);
         assert_eq!(p.memory.window, DistillWindow::OffHours);
         let v = serde_json::to_value(&p).unwrap();
-        assert_eq!(v["memory"], serde_json::json!({"enabled": false, "window": "offHours"}));
+        assert_eq!(v["memory"], serde_json::json!({"enabled": false, "window": "offHours", "wiki": false}));
     }
 
     #[test]

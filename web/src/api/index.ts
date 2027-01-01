@@ -2,7 +2,7 @@ import type {
   AppSettings, BrowserStatus, CreateJobInput, Job, SlotLease, SlotView, Stage, TranscriptItem, UpdateJobInput, ClaudeFile, ClaudeFiles, ContextBudget, MemoryLintReport, MemoryGuardStatus, MemoryAudit, MemoryModelsStatus, UpdateStatus, EvalReport, CreateProjectInput, DirListing, ExternalItem, ExternalScope, HomeInfo, IntegrationInput,
   IntegrationUpdate, PathInspection, Project, ProjectDoc, RemoteConfigView, ResourceReport, SkillImportResult, UpdateProjectInput, Usage, JobDiff, ReviewNote,
   JobMemory, ModelCatalog, MemoryHealth, MemoryNote, MemoryNotesParams, MemoryProposals, MemoryQueue, MemoryQueueItem, MemorySearchParams, MemoryTerm,
-  NoteInput, NotePatch, ProposalAction, ScoredNote, SeedProposal, SeedView, TermInput,
+  NoteInput, NotePatch, ProposalAction, ScoredNote, SeedProposal, SeedView, TermInput, WikiPage,
 } from './types'
 import { ApiError } from './types'
 import { t } from '@/i18n'
@@ -168,6 +168,9 @@ export const api = {
   updateSeed: (id: string, nid: number, patch: NotePatch) => req<SeedProposal>('PATCH', `/api/projects/${id}/memory/seed/proposals/${nid}`, patch),
   decideSeed: (id: string, nid: number, action: 'approve' | 'discard') => req<void>('POST', `/api/projects/${id}/memory/seed/proposals/${nid}`, { action }),
   bulkSeed: (id: string, action: 'approve' | 'discard', ids: number[]) => req<{ applied: number }>('POST', `/api/projects/${id}/memory/seed/proposals/bulk`, { action, ids }),
+  wikiPages: (id: string) => req<WikiPage[]>('GET', `/api/projects/${id}/memory/wiki`),
+  undoWikiPage: (id: string, pid: number) => req<WikiPage[]>('POST', `/api/projects/${id}/memory/wiki/${pid}/undo`),
+  deleteWikiPage: (id: string, pid: number) => req<void>('DELETE', `/api/projects/${id}/memory/wiki/${pid}`),
   memoryHealth: (id: string) => req<MemoryHealth>('GET', `/api/projects/${id}/memory/health`),
   jobMemory: (id: string, jobId: string) => req<JobMemory>('GET', `/api/projects/${id}/jobs/${jobId}/memory`),
   redistill: (id: string, jobId: string) => req<MemoryQueueItem>('POST', `/api/projects/${id}/jobs/${jobId}/memory/redistill`),

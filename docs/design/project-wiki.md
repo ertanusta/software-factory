@@ -1,6 +1,6 @@
 # Thin project wiki: design
 
-Date: 2027-01-01. Status: draft, waiting for approval.
+Date: 2027-01-01. Status: built.
 
 Builds on: [project-memory.md](project-memory.md), [plan-split-and-fresh-sessions.md](plan-split-and-fresh-sessions.md).
 
@@ -41,8 +41,10 @@ Only one finished job is on record (SF-1, 9 tasks, 9-10 December 2026):
 - So a wiki used only in planning could touch at most 11% of the cost. Development and review must get it.
 - The saving is limited: an agent still has to read the files it changes. Expect a moderate gain, mostly in
   large projects and in areas that several jobs touch.
-- **Recorded token counts are too low.** For one session SF recorded 2.7M cache reads, Claude Code's own log
-  has 25.8M without subagents. The cause is not known yet.
+- The recorded numbers of that job are not exact. Token counts then held only the last turn of a session (fixed
+  before this work) and left out subagents; the cost of a resumed session was counted again, because Claude
+  Code reports totals from the very start of the session. Both are fixed now (`modelUsage`, `resume_base`), so
+  only jobs from 2027-01-01 on can be compared.
 
 ## Approaches
 
@@ -69,10 +71,10 @@ Affects:   invoices, mobile order screen
 - Not allowed: full file lists, signatures, code, line numbers, job status, personal data, secrets.
 - Overview, stack and commands stay in `PROJECT.md` and are not repeated.
 
-**Storage:** new tables in `~/.softwarefactory/memory/<project-id>.db`; nothing is written to the project.
+**Storage:** the table `wiki_pages` in `~/.softwarefactory/memory/<project-id>.db`; nothing is written to the
+project. The distiller returns the fields of a page and SF writes the text, so the limits and sources can be
+checked. Each file keeps its git blob id from when the page was written.
 
-- `wiki_pages`: id, slug (unique), title, one-line summary, text, source job, created and updated time.
-- `wiki_files`: page, repo, path, git blob id when the page was written.
 - The previous text of a page is kept, so one bad update can be undone.
 
 ## Writing pages
@@ -88,8 +90,8 @@ Affects:   invoices, mobile order screen
 5. **A bad page never blocks notes.** Page errors alone do not trigger another attempt; the page is dropped.
    If the notes need a retry anyway, the page errors go along.
 
-A job that handled external feedback (`tainted`) neither creates nor updates pages, and tainted notes
-cannot be a source.
+A job that handled external feedback (`tainted`) neither creates nor updates pages, and tainted notes are
+left out of the package of a job that writes pages.
 
 ## Giving pages to agents
 
@@ -97,7 +99,7 @@ cannot be a source.
 |---|---|
 | Development, reviewer, tester | At most 2 pages, added to the `task_show` result |
 | Analysis, planning | A list of pages (title and one line, at most 30) in the first message, and a `wiki_read` tool |
-| Chain and final test | Nothing |
+| Chain and acceptance test | Nothing |
 
 - `task_show` is already how these agents read the task plan, so the page costs no extra turn.
 - SF picks pages by files: paths named in the task plan that exist in the worktree are matched against
@@ -122,8 +124,9 @@ Checked when a page is about to be given, against the files in that job's worktr
 
 ## Measuring
 
-1. **First fix the token counts**, including subagents, and check them against Claude Code's own log.
-2. Record on each session which pages it got, and its turns and search calls (Grep, Glob, Read).
+1. Count tokens correctly, subagents included (done).
+2. Each session records which pages it got, its turns and its Read, Grep and Glob calls, subagents included.
+   Searches through Bash are not counted.
 3. Run a few normal jobs with the wiki off, then a few with it on. The switch also pauses page writing, so
    the first jobs with it on mostly fill the wiki; only sessions that got a page count as "with".
 4. Compare per task: cost, tokens, turns, search calls, and fix rounds after review or test. Distill cost is

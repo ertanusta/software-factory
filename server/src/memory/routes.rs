@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::hygiene::{self, ProposalAction};
 use super::search::{self, Scored};
 use super::store::{self, NewNote, Note, NoteFile, NoteKind, NotePatch, NoteStatus, Origin, QueueItem, QueueSource, QueueState, Term};
+use super::wiki;
 use crate::api::AppState;
 use crate::error::{ApiError, ApiResult};
 use crate::jobs::model::Stage;
@@ -37,6 +38,9 @@ pub fn routes() -> Router<AppState> {
         .route("/api/projects/{id}/memory/proposals/{nid}", post(decide))
         .route("/api/projects/{id}/memory/rules/{nid}/undo", post(undo_rule))
         .route("/api/projects/{id}/memory/health", get(health))
+        .route("/api/projects/{id}/memory/wiki", get(wiki_pages))
+        .route("/api/projects/{id}/memory/wiki/{pid}", axum::routing::delete(delete_page))
+        .route("/api/projects/{id}/memory/wiki/{pid}/undo", post(undo_page))
         .route("/api/projects/{id}/jobs/{jobId}/memory", get(job_memory))
         .route("/api/projects/{id}/jobs/{jobId}/memory/redistill", post(redistill))
 }
@@ -97,6 +101,43 @@ async fn search_notes(State(s): State<AppState>, UrlPath(id): UrlPath<String>, Q
     })
     .await
     .map(Json)
+}
+
+// ---------- wiki ----------
+
+#[derive(Serialize)]
+struct PageView {
+    #[serde(flatten)]
+    page: wiki::Page,
+    /// Its files changed too much (or are gone) in the project folder: not given to agents
+    stale: bool,
+}
+
+async fn wiki_view(s: &AppState, p: &Project) -> ApiResult<Json<Vec<PageView>>> {
+    let pages = db(s, &p.id, |c| Ok(Ok(wiki::list(c)?))).await?;
+    let old = wiki::stale(std::path::Path::new(&p.path), &pages).await;
+    Ok(Json(pages.into_iter().map(|page| PageView { stale: old.contains(&page.id), page }).collect()))
+}
+
+async fn wiki_pages(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult<Json<Vec<PageView>>> {
+    let p = project(&s, &id).await?;
+    wiki_view(&s, &p).await
+}
+
+fn page_not_found() -> ApiError {
+    ApiError::not_found(tr!("Sayfa bulunamadı", "Page not found"))
+}
+
+async fn delete_page(State(s): State<AppState>, UrlPath((id, pid)): UrlPath<(String, i64)>) -> ApiResult<StatusCode> {
+    project(&s, &id).await?;
+    db(&s, &id, move |c| Ok(wiki::delete(c, pid)?.then_some(StatusCode::NO_CONTENT).ok_or_else(page_not_found))).await
+}
+
+/// Takes back the last update of a page; 409 if there is no earlier text
+async fn undo_page(State(s): State<AppState>, UrlPath((id, pid)): UrlPath<(String, i64)>) -> ApiResult<Json<Vec<PageView>>> {
+    let p = project(&s, &id).await?;
+    db(&s, &id, move |c| Ok(wiki::undo(c, pid)?.then_some(()).ok_or_else(|| ApiError::conflict(tr!("Geri alınacak güncelleme yok", "There is no update to undo"))))).await?;
+    wiki_view(&s, &p).await
 }
 
 // ---------- notes ----------
@@ -555,6 +596,25 @@ mod tests {
         assert_eq!(uses, 0);
         let (st, _) = call(&app, "GET", "/api/projects/p1/memory/search?kinds=bogus", None).await;
         assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    #[tokio::test]
+    async fn wiki_list_undo_delete() {
+        let (app, s, _d) = test_app().await;
+        let url = "/api/projects/p1/memory/wiki";
+        assert_eq!(call(&app, "GET", url, None).await.1, json!([]));
+        for (job, title) in [("SF-1", "First"), ("SF-2", "Second")] {
+            let j = crate::jobs::model::Job::new("p1", job.to_string());
+            let d = wiki::DraftPage { page: if job == "SF-1" { "" } else { "first" }.into(), body: wiki::tests::body(title, &[("gone.rs", "x")]) };
+            s.memory.with("p1", move |c| wiki::save(c, &j, vec![d], Utc::now())).await.unwrap();
+        }
+        let (_, v) = call(&app, "GET", url, None).await;
+        assert_eq!((v[0]["title"].as_str(), v[0]["jobKey"].as_str(), v[0]["stale"].as_bool(), v[0]["canUndo"].as_bool()), (Some("Second"), Some("SF-2"), Some(true), Some(true)), "{v}");
+        let (st, v) = call(&app, "POST", &format!("{url}/1/undo"), None).await;
+        assert_eq!((st, v[0]["title"].as_str(), v[0]["canUndo"].as_bool()), (StatusCode::OK, Some("First"), Some(false)));
+        assert_eq!(call(&app, "POST", &format!("{url}/1/undo"), None).await.0, StatusCode::CONFLICT);
+        assert_eq!(call(&app, "DELETE", &format!("{url}/1"), None).await.0, StatusCode::NO_CONTENT);
+        assert_eq!(call(&app, "DELETE", &format!("{url}/1"), None).await.0, StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]

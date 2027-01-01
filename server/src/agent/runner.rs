@@ -134,10 +134,13 @@ const MCP_TOOL_TIMEOUT_MS: &str = "3600000";
 /// `--mcp-config` JSON for the `sf mcp` server that provides the stage's tools.
 /// The server inherits `SF_URL`/`SF_TOKEN` from the agent process; the token is not put on the command line.
 /// `browser`: the Playwright MCP entry in a Test session (`agent::browser::server_entry`).
-pub fn mcp_config(sf: &str, stage: AgentStage, browser: Option<&Value>, memory: bool) -> String {
+pub fn mcp_config(sf: &str, stage: AgentStage, browser: Option<&Value>, memory: bool, wiki: bool) -> String {
     let mut args = vec!["mcp", "--stage", stage.name()];
     if memory {
         args.push("--memory");
+    }
+    if wiki {
+        args.push("--wiki");
     }
     let mut servers = json!({ "sf": { "type": "stdio", "command": sf, "args": args } });
     if let Some(b) = browser {
@@ -184,6 +187,8 @@ pub struct AgentSpec {
     pub node: Option<String>,
     /// The session gets the project memory tools (`memory_search`, `memory_feedback`)
     pub memory: bool,
+    /// The session gets the `wiki_read` tool
+    pub wiki: bool,
     /// Write ban on protected paths in a tainted round (`guardrails::paths::disallowed_tools`); merged with
     /// the data folder ban into a single `--disallowedTools` value
     pub disallowed: Option<String>,
@@ -398,7 +403,7 @@ pub async fn spawn(state: &AppState, spec: AgentSpec, events: mpsc::Sender<(Stri
         .args(["--setting-sources", "project", "--strict-mcp-config"])
         .args(["--settings", AGENT_SETTINGS])
         .args(permission_args(spec.stage))
-        .args(["--mcp-config", &mcp_config(&sf_command(), spec.stage, spec.browser_mcp.as_ref(), spec.memory)])
+        .args(["--mcp-config", &mcp_config(&sf_command(), spec.stage, spec.browser_mcp.as_ref(), spec.memory, spec.wiki)])
         .args(["--tools", spec.tools, "--allowedTools", &spec.allowed])
         // The SF data folder (CLI token, secrets, job records) is closed to the agent
         // The write ban on protected paths in a tainted round is added to the same value
@@ -778,6 +783,7 @@ mod tests {
             browser_mcp: None,
             node: None,
             memory: false,
+            wiki: false,
             disallowed: None,
         }
     }
@@ -961,7 +967,7 @@ mod tests {
 
     #[test]
     fn mcp_config_runs_sf_for_the_stage() {
-        let v: Value = serde_json::from_str(&mcp_config("/bin/sf", AgentStage::Planning, None, false)).unwrap();
+        let v: Value = serde_json::from_str(&mcp_config("/bin/sf", AgentStage::Planning, None, false, false)).unwrap();
         assert_eq!(v["mcpServers"]["sf"]["command"], "/bin/sf");
         assert_eq!(v["mcpServers"]["sf"]["args"], json!(["mcp", "--stage", "planning"]));
         // the token is not written to the config (command line)
@@ -979,7 +985,7 @@ mod tests {
         assert!(TEST_ALLOWED.contains("mcp__sf") && !TEST_ALLOWED.contains("Bash"));
         assert_eq!(permission_args(AgentStage::Test), ["--permission-mode", "dontAsk"]);
         assert_eq!(to_stage(AgentStage::Test), Stage::Test);
-        let v: Value = serde_json::from_str(&mcp_config("/bin/sf", AgentStage::Test, None, false)).unwrap();
+        let v: Value = serde_json::from_str(&mcp_config("/bin/sf", AgentStage::Test, None, false, false)).unwrap();
         assert_eq!(v["mcpServers"]["sf"]["args"], json!(["mcp", "--stage", "test"]));
     }
 
@@ -991,7 +997,7 @@ mod tests {
         assert!(!a.split(' ').any(|t| t == "Task") && !CHAIN_TOOLS.split(',').any(|t| t == "Task"));
         assert!(permission_args(AgentStage::Chain).contains(&"mcp__sf__permission"));
         assert_eq!(to_stage(AgentStage::Chain), Stage::Chain);
-        let v: Value = serde_json::from_str(&mcp_config("/bin/sf", AgentStage::Chain, None, false)).unwrap();
+        let v: Value = serde_json::from_str(&mcp_config("/bin/sf", AgentStage::Chain, None, false, false)).unwrap();
         assert_eq!(v["mcpServers"]["sf"]["args"], json!(["mcp", "--stage", "chain"]));
     }
 
@@ -1049,19 +1055,21 @@ mod tests {
 
     #[test]
     fn mcp_config_memory_flag() {
-        let v: Value = serde_json::from_str(&mcp_config("/bin/sf", AgentStage::Planning, None, true)).unwrap();
+        let v: Value = serde_json::from_str(&mcp_config("/bin/sf", AgentStage::Planning, None, false, true)).unwrap();
+        assert_eq!(v["mcpServers"]["sf"]["args"], json!(["mcp", "--stage", "planning", "--wiki"]));
+        let v: Value = serde_json::from_str(&mcp_config("/bin/sf", AgentStage::Planning, None, true, false)).unwrap();
         assert_eq!(v["mcpServers"]["sf"]["args"], json!(["mcp", "--stage", "planning", "--memory"]));
-        let v: Value = serde_json::from_str(&mcp_config("/bin/sf", AgentStage::Planning, None, false)).unwrap();
+        let v: Value = serde_json::from_str(&mcp_config("/bin/sf", AgentStage::Planning, None, false, false)).unwrap();
         assert_eq!(v["mcpServers"]["sf"]["args"], json!(["mcp", "--stage", "planning"]));
         assert_eq!(tool_target("mcp__sf__memory_search", &json!({ "question": "refund flow" }), "/r"), "refund flow");
     }
 
     #[test]
     fn mcp_config_adds_browser_only_when_given() {
-        let v: Value = serde_json::from_str(&mcp_config("/bin/sf", AgentStage::Test, None, false)).unwrap();
+        let v: Value = serde_json::from_str(&mcp_config("/bin/sf", AgentStage::Test, None, false, false)).unwrap();
         assert_eq!(v["mcpServers"].as_object().unwrap().keys().collect::<Vec<_>>(), ["sf"]);
         let entry = json!({ "type": "stdio", "command": "/bin/sf", "args": ["browser-mcp"] });
-        let v: Value = serde_json::from_str(&mcp_config("/bin/sf", AgentStage::Test, Some(&entry), false)).unwrap();
+        let v: Value = serde_json::from_str(&mcp_config("/bin/sf", AgentStage::Test, Some(&entry), false, false)).unwrap();
         assert_eq!(v["mcpServers"]["playwright"], entry);
         assert_eq!(v["mcpServers"]["sf"]["args"], json!(["mcp", "--stage", "test"]));
     }

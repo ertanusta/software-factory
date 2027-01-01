@@ -53,7 +53,13 @@ const V5: &str = r#"
 CREATE TABLE note_vectors (note_id INTEGER PRIMARY KEY REFERENCES notes(id) ON DELETE CASCADE, model TEXT NOT NULL, vec BLOB NOT NULL);
 "#;
 
-pub const SCHEMA: &[&str] = &[V1, V2, V3, V4, V5];
+/// v6: project wiki (`wiki`). `body` and `prev` are JSON.
+const V6: &str = r#"
+CREATE TABLE wiki_pages (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL UNIQUE, body TEXT NOT NULL, job_id TEXT NOT NULL,
+  job_key TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, prev TEXT);
+"#;
+
+pub const SCHEMA: &[&str] = &[V1, V2, V3, V4, V5, V6];
 
 pub const MAX_TAGS: usize = 5;
 pub const MAX_FILES: usize = 10;
@@ -211,7 +217,7 @@ pub fn parse_label(s: &str) -> Option<i64> {
     n.parse::<i64>().ok().filter(|n| *n > 0)
 }
 
-fn safe_rel(p: &str) -> bool {
+pub(crate) fn safe_rel(p: &str) -> bool {
     let p = p.trim();
     !p.is_empty()
         && !p.starts_with('/')
