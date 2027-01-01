@@ -44,6 +44,8 @@ fn ask_wait(minutes: u32) -> Option<Duration> {
     (minutes != 0).then(|| perm_wait(minutes))
 }
 const MAX_SHOWN_CHARS: usize = 2000;
+/// A command is always shown in full; a longer one is denied without asking
+const MAX_COMMAND_CHARS: usize = 10_000;
 
 /// Prefix auto-approval is only for a plain program call: nothing outside the allowed characters
 /// (no quotes, `$`, `&`, `;`, `|`, parentheses, backslash, newline …).
@@ -560,7 +562,7 @@ pub fn approve(ctx: &AutoCtx, cmd: &str) -> Option<String> {
             _ => Some(cmd.to_string()),
         };
     }
-    if !entry_ok(&shown) || !args_ok(ctx.slot_dir, &stripped) {
+    if !entry_ok(&shown) || !args_ok(ctx.slot_dir, &stripped) || !stripped[1..].iter().all(|w| word_in_slot(ctx.slot_dir, sub.as_deref(), w)) {
         return None;
     }
     if !pm_cmd && !relative {
@@ -873,6 +875,16 @@ fn slot_local(slot: Option<&std::path::Path>, v: &str) -> bool {
         (Some(p), Some(root)) => p.starts_with(root),
         _ => false,
     }
+}
+
+/// Tainted round: does a plain argument (and the value in `name=value`) stay inside the slot. Any word may
+/// be a path, so `cp a /tmp/b` is asked even if the user allowed `cp`. `sub`: folder of the path option.
+fn word_in_slot(slot: Option<&std::path::Path>, sub: Option<&str>, w: &str) -> bool {
+    let local = |v: &str| match sub {
+        Some(d) if !v.starts_with(['/', '~']) => slot_local(slot, &format!("{d}/{v}")),
+        _ => slot_local(slot, v),
+    };
+    w.starts_with('-') || (local(w) && w.split_once('=').is_none_or(|(_, v)| v.is_empty() || local(v)))
 }
 
 /// Is the target folder's package manager manifest in the base tree and the worktree file byte-for-byte
@@ -1750,6 +1762,11 @@ async fn prompt(State(s): State<AppState>, ctx: AgentCtx, Json(inp): Json<Prompt
             return Ok(Json(allow(&input)));
         }
     }
+    // Nothing may be approved that was not shown: the text is never cut, a longer one is not asked at all
+    let full = if is_bash { command.clone() } else { inp.input.to_string() };
+    if edit_path.is_none() && full.chars().count() > MAX_COMMAND_CHARS {
+        return Ok(Json(deny("This command is too long for the user to review. Split it into shorter commands, or write the long part to a file first.")));
+    }
     let req = PermissionRequest {
         id: uuid::Uuid::new_v4().simple().to_string()[..12].to_string(),
         tool: inp.tool_name.clone(),
@@ -1764,7 +1781,7 @@ async fn prompt(State(s): State<AppState>, ctx: AgentCtx, Json(inp): Json<Prompt
                 let marker = if outside_slot { "OUTSIDE SLOT: " } else { "" };
                 format!("{marker}{}\n{}", p.display(), truncate_marked(&rest.to_string()))
             }
-            None => truncate(&if is_bash { command.clone() } else { inp.input.to_string() }),
+            None => full,
         },
         description: truncate(inp.input.get("description").and_then(Value::as_str).unwrap_or("")),
         // No permanent permission for a program with an absolute path into a slot worktree, nor for any command
@@ -2896,6 +2913,26 @@ mod tests {
         assert_eq!(recorded(&app, &s, &jid, &token, "npm run build").await.prefix.as_deref(), Some("npm run build"));
     }
 
+    #[test]
+    fn tainted_arguments_stay_in_the_slot() {
+        let d = tempfile::tempdir().unwrap();
+        let wt = std::fs::canonicalize(d.path()).unwrap().join("wt");
+        std::fs::create_dir_all(wt.join("src")).unwrap();
+        std::os::unix::fs::symlink(d.path(), wt.join("out")).unwrap();
+        let mut p = crate::slots::env::tests::project(&d.path().to_string_lossy());
+        p.slots.agent_commands = "cp\npytest".into();
+        let run = |tainted: bool, c: &str| approve(&AutoCtx { project: &p, extra: &[], tainted, slot_dir: Some(&wt), repos: &[], pm: None }, c);
+        let inside = format!("cp src/a {}/src/b", wt.display());
+        for ok in ["cp src/a src/b", "pytest tests/test_a.py::test_x", inside.as_str()] {
+            assert_eq!(run(true, ok).as_deref(), Some(ok), "{ok}");
+        }
+        for bad in ["cp src/a /tmp/b", "cp /etc/hosts src/b", "cp src/a ../b", "cp src/a out/b", "cp if=/etc/hosts src/b"] {
+            assert_eq!(run(true, bad), None, "{bad}");
+        }
+        // a normal round keeps following the user's list
+        assert!(run(false, "cp src/a /tmp/b").is_some());
+    }
+
     #[tokio::test]
     async fn tainted_contain_off_keeps_normal_flow() {
         let (app, s, _d, jid, token, wt) = tainted_dev(false).await;
@@ -2950,6 +2987,22 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("no answer");
+    }
+
+    #[tokio::test]
+    async fn long_commands_are_shown_in_full_or_denied() {
+        let (app, s, _d, jid, token, _wt) = tainted_dev(false).await;
+        // the end of the command must be visible to the person who approves it
+        let cmd = format!("echo {}; rm -rf build", "a".repeat(MAX_SHOWN_CHARS + 50));
+        let r = edit_request(&app, &s, &jid, &token, "Bash", json!({ "command": cmd })).await.unwrap();
+        assert_eq!(r.command, cmd);
+        // too long to review: denied without asking, for other tools too
+        let huge = "a".repeat(MAX_COMMAND_CHARS + 1);
+        for (tool, input) in [("Bash", json!({ "command": format!("echo {huge}") })), ("WebFetch", json!({ "url": huge }))] {
+            let v = edit_request(&app, &s, &jid, &token, tool, input).await.unwrap_err();
+            assert_eq!(v["behavior"], "deny", "{tool}: {v}");
+        }
+        assert!(s.jobs.get("p1", &jid).await.unwrap().permissions.is_empty());
     }
 
     #[tokio::test]

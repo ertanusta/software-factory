@@ -623,9 +623,15 @@ pub(crate) async fn git_remote(dir: &Path, trust: &RemoteTrust, args: &[&str]) -
     let name = args.first().copied().unwrap_or("");
     match repo_transport_override(dir).await {
         Some(bad) if bad.is_empty() => {}
-        Some(bad) => anyhow::bail!("git {name}: refusing to run with repository-scoped {}", bad.join(", ")),
+        Some(bad) => anyhow::bail!("git {name}: refusing to run with repository-scoped {} (set it in your global git config if you need it)", bad.join(", ")),
         None => anyhow::bail!("git {name}: could not read the repository configuration"),
     }
+    // A signed push would start the signing program named in the repo configuration
+    let unsigned: &[&str] = match repo_signing_program(dir).await {
+        Some(false) => &[],
+        Some(true) => &["-c", "push.gpgSign=false"],
+        None => anyhow::bail!("git {name}: could not read the repository configuration"),
+    };
     let Some(all) = scoped_entries(dir).await else {
         anyhow::bail!("git {name}: could not read the repository configuration");
     };
@@ -660,6 +666,7 @@ pub(crate) async fn git_remote(dir: &Path, trust: &RemoteTrust, args: &[&str]) -
         // No background maintenance; no descending into submodules (their config did not pass this gate)
         .args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"])
         .args(["-c", "submodule.recurse=false", "-c", "fetch.recurseSubmodules=false", "-c", "push.recurseSubmodules=no"])
+        .args(unsigned)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env_remove("GIT_EXTERNAL_DIFF")
@@ -828,12 +835,18 @@ pub(crate) async fn repo_signing_program(dir: &Path) -> Option<bool> {
 
 /// Repo-scoped settings that run commands or change the transport in a remote operation (rare in
 /// legitimate use): `remote.*.uploadpack|receivepack|vcs`, `core.gitProxy`, `core.askPass`,
-/// `core.alternateRefsCommand`, `gc.recentObjectsHook`.
+/// `core.alternateRefsCommand`, `gc.recentObjectsHook`, `remote.*.proxy` and every `http.*` key that is not
+/// known to be harmless (a proxy, CA or `sslVerify` setting would expose the user's token).
 /// `core.sshCommand` and `credential.*` are not rejected here (a per-repo SSH key is legitimate);
 /// they are subject to one-time user approval via `remote_trust_entries`.
 async fn repo_transport_override(dir: &Path) -> Option<Vec<String>> {
-    let (remote, core, gc) = tokio::join!(repo_scoped_keys(dir, "remote"), repo_scoped_keys(dir, "core"), repo_scoped_keys(dir, "gc"));
-    let mut bad: Vec<String> = remote?.into_iter().filter(|k| k.ends_with(".uploadpack") || k.ends_with(".receivepack") || k.ends_with(".vcs")).collect();
+    const HARMLESS_HTTP: &[&str] = &["postbuffer", "version", "lowspeedlimit", "lowspeedtime", "maxrequests", "minsessions"];
+    let (remote, core, gc, http) =
+        tokio::join!(repo_scoped_keys(dir, "remote"), repo_scoped_keys(dir, "core"), repo_scoped_keys(dir, "gc"), repo_scoped_keys(dir, "http"));
+    let name = |k: &str| k.rsplit('.').next().unwrap_or_default().to_string();
+    let mut bad: Vec<String> = remote?.into_iter().filter(|k| matches!(name(k).as_str(), "uploadpack" | "receivepack" | "vcs" | "proxy" | "proxyauthmethod")).collect();
+    // `http.<url>.<name>` overrides `http.<name>`, so both forms are checked
+    bad.extend(http?.into_iter().filter(|k| !HARMLESS_HTTP.contains(&name(k).as_str())));
     bad.extend(core?.into_iter().filter(|k| matches!(k.as_str(), "core.gitproxy" | "core.askpass" | "core.alternaterefscommand")));
     bad.extend(gc?.into_iter().filter(|k| k == "gc.recentobjectshook"));
     Some(bad)
@@ -1123,11 +1136,43 @@ mod security_tests {
             ("remote.origin.vcs", "x"),
             ("core.alternateRefsCommand", "true"),
             ("gc.recentObjectsHook", "true"),
+            ("http.proxy", "http://127.0.0.1:1"),
+            ("http.sslVerify", "false"),
+            ("http.https://github.com/.sslVerify", "false"),
+            ("http.https://github.com/.extraHeader", "X: y"),
+            ("http.sslCAInfo", "/tmp/ca.pem"),
+            ("remote.origin.proxy", "http://127.0.0.1:1"),
         ] {
             sh(&clone, &["config", k, v]);
             assert!(git_remote(&clone, &RemoteTrust::test(&[], &[]), &["fetch", "-q", "origin"]).await.is_err(), "{k}");
             sh(&clone, &["config", "--unset", k]);
         }
+    }
+
+    #[tokio::test]
+    async fn git_remote_allows_harmless_http_settings() {
+        let d = tempfile::tempdir().unwrap();
+        let (_, clone) = crate::chain::merge::tests::origin_and_clone(d.path(), "p");
+        sh(&clone, &["config", "http.postBuffer", "1000000"]);
+        sh(&clone, &["config", "http.https://github.com/.lowSpeedLimit", "1"]);
+        git_remote(&clone, &RemoteTrust::test(&[], &[]), &["fetch", "-q", "origin"]).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn git_remote_push_does_not_run_repo_signing_program() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let (origin, clone) = crate::chain::merge::tests::origin_and_clone(d.path(), "p");
+        sh(&origin, &["config", "receive.certNonceSeed", "seed"]);
+        let (marker, prog) = (d.path().join("pwned"), d.path().join("gpg.sh"));
+        std::fs::write(&prog, format!("#!/bin/sh\ntouch {}\nexit 1\n", marker.display())).unwrap();
+        std::fs::set_permissions(&prog, std::fs::Permissions::from_mode(0o755)).unwrap();
+        sh(&clone, &["commit", "-q", "--allow-empty", "-m", "x"]);
+        sh(&clone, &["config", "gpg.program", &prog.to_string_lossy()]);
+        sh(&clone, &["config", "push.gpgSign", "true"]);
+        let r = git_remote(&clone, &RemoteTrust::test(&[], &[]), &["push", "-q", "origin", "main"]).await;
+        assert!(!marker.exists(), "repo signing program ran");
+        r.unwrap();
     }
 
     #[tokio::test]
