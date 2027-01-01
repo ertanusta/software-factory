@@ -271,7 +271,7 @@ const steps = computed(() => {
       <template v-else>
         <span class="flex-1" />
         <Button size="sm" class="h-7 px-2 text-xs" :disabled="busy" @click="approve">
-          <Check class="size-3.5" /> {{ job.stage === 'analysis' ? t('jobs.analysis.approve') : t('jobs.approve') }}
+          <Check class="size-3.5" /> {{ job.stage !== 'analysis' ? t('jobs.approve') : job.runPlanning === false ? t('jobs.analysis.approveDevelopment') : t('jobs.analysis.approve') }}
         </Button>
       </template>
     </div>

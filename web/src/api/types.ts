@@ -479,7 +479,7 @@ export class ApiError extends Error {
 
 // ---------- jobs ----------
 
-export type Stage = 'analysis' | 'planning' | 'development' | 'test' | 'chain' | 'done'
+export type Stage = 'backlog' | 'analysis' | 'planning' | 'development' | 'test' | 'chain' | 'done'
 export type JobState = 'waiting' | 'running' | 'question' | 'approval' | 'blocked' | 'done' | 'failed'
 export type Phase = 'dev' | 'review' | 'test'
 export type JobKind = 'feature' | 'bug' | 'improvement'
@@ -591,6 +591,14 @@ export interface Job {
   /** Short status line; live progress text while a tool runs */
   note: string
   requirement: Requirement
+  /** Absent in old responses, like the fields below */
+  labels?: string[]
+  /** Off: the request is used as the spec */
+  runAnalysis?: boolean
+  /** Off: the job is developed as a single task */
+  runPlanning?: boolean
+  /** Closed from the Backlog without an agent */
+  byHand?: boolean
   spec: string | null
   questions: Question[]
   tasks: JobTask[]
@@ -857,6 +865,9 @@ export interface GuardrailSettings {
 }
 
 export interface PipelineSettings {
+  /** Defaults of the same choices on a new job */
+  runAnalysis?: boolean
+  runPlanning?: boolean
   analysisToPlanning: Transition
   planningToDevelopment: Transition
   /** Development → Test (when the Test stage is on) */
@@ -1133,6 +1144,11 @@ export interface CreateJobInput {
   kind?: JobKind
   priority?: Priority
   requirement: Requirement
+  labels?: string[]
+  runAnalysis?: boolean
+  runPlanning?: boolean
+  /** Put it in the Backlog instead of starting it */
+  backlog?: boolean
 }
 
 export interface UpdateJobInput {
@@ -1140,4 +1156,7 @@ export interface UpdateJobInput {
   kind?: JobKind
   priority?: Priority
   requirement?: Requirement
+  labels?: string[]
+  runAnalysis?: boolean
+  runPlanning?: boolean
 }

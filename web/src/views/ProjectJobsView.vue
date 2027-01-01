@@ -5,18 +5,20 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { onKeyStroke, useMediaQuery } from '@vueuse/core'
 import { toast } from 'vue-sonner'
-import { Activity, Ban, X, CircleCheck, MessageCircleQuestion, MessageSquare, Plus } from 'lucide-vue-next'
+import { Activity, Ban, Columns3, List, Play, Search, X, CircleCheck, MessageCircleQuestion, MessageSquare, Plus } from 'lucide-vue-next'
 import { t } from '@/i18n'
 import { joinMeta, relativeTime } from '@/lib/format'
-import type { Job, Stage } from '@/api'
-import { jobsState, openProject } from '@/stores/jobs'
+import { api, type Job, type Stage } from '@/api'
+import { jobsState, openProject, upsertJob } from '@/stores/jobs'
 import { appState } from '@/stores/app'
 import { visibleStages } from '@/lib/stages'
+import { allLabels, fold, matches, saveView, savedView, type JobsView } from '@/lib/board'
 import { nodeName, prStateLabel, stateLabel } from '@/lib/chain'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet'
 import AppShell from '@/components/layout/AppShell.vue'
 import PipelineStrip from '@/components/jobs/PipelineStrip.vue'
+import JobBoard from '@/components/jobs/JobBoard.vue'
 import SlotBar from '@/components/jobs/SlotBar.vue'
 import JobDetail from '@/components/jobs/JobDetail.vue'
 import NewJobDialog from '@/components/jobs/NewJobDialog.vue'
@@ -37,7 +39,7 @@ function waitValue(j: Job): string {
 /** Part of the card row after the status label; an empty note etc. leaves no separator */
 const cardMeta = (j: Job) =>
   joinMeta([
-    t(`jobs.stages.${j.stage}`),
+    j.stage === 'backlog' ? '' : t(`jobs.stages.${j.stage}`),
     j.stage === 'chain' && j.chainNode ? nodeName(pipeline.value, j.chainNode, j.checks) : '',
     j.stage === 'chain' && j.chainNode ? waitValue(j) : '',
     j.note,
@@ -62,14 +64,56 @@ const order: Record<Job['state'], number> = { question: 0, approval: 1, blocked:
 // Running ones on top, then those waiting for action, then the rest (update order within a group)
 const rank = (s: Job['state']) => (s === 'running' ? 0 : s === 'question' || s === 'approval' || s === 'blocked' ? 1 : 2)
 const stageFilter = ref<Stage | null>(null)
+const view = ref<JobsView>(savedView())
+watch(view, saveView)
+const query = ref('')
+const labels = computed(() => allLabels(jobs.value))
+const picked = ref('')
+/** The picked label while the project still has it (a stale one must not hide every job) */
+const label = computed(() => labels.value.find(l => fold(l) === fold(picked.value)) ?? '')
+const filtered = computed(() => !!query.value.trim() || !!label.value)
+function clearFilters() {
+  query.value = ''
+  picked.value = ''
+  stageFilter.value = null
+}
+watch(() => route.params.id, clearFilters)
+const found = computed(() => (filtered.value ? jobs.value.filter(j => matches(j, query.value, label.value)) : jobs.value))
 const visible = computed(() => stageFilter.value
-  ? jobs.value.filter(j => j.stage === stageFilter.value && (j.stage === 'done' || j.state !== 'done'))
-  : jobs.value)
-const sorted = computed(() => [...visible.value].sort((a, b) => rank(a.state) - rank(b.state) || order[a.state] - order[b.state] || b.updatedAt.localeCompare(a.updatedAt)))
+  ? found.value.filter(j => j.stage === stageFilter.value && (j.stage === 'done' || j.state !== 'done'))
+  : found.value)
+// Backlog cards come after the jobs that wait in the queue
+const weight = (j: Job) => order[j.state] + (j.stage === 'backlog' ? 0.5 : 0)
+const sorted = computed(() => [...visible.value].sort((a, b) => rank(a.state) - rank(b.state) || weight(a) - weight(b) || b.updatedAt.localeCompare(a.updatedAt)))
 const blocked = computed(() => jobs.value.filter(j => j.state === 'blocked' || j.state === 'failed'))
 const asking = computed(() => jobs.value.filter(needsAnswer))
 const approving = computed(() => jobs.value.filter(j => j.state === 'approval'))
 const newOpen = ref(false)
+
+// ---------- Backlog: start, close by hand, back ----------
+const moving = ref(new Set<string>())
+async function act(j: Job, fn: () => Promise<Job>, okMsg: string) {
+  if (moving.value.has(j.id)) return
+  moving.value.add(j.id)
+  try {
+    upsertJob(await fn())
+    toast.success(okMsg)
+  } catch (e) {
+    toast.error((e as Error).message)
+  } finally {
+    moving.value.delete(j.id)
+  }
+}
+function startCard(j: Job) {
+  // Nothing written yet: open the card, that is where it is filled in
+  if (!j.requirement.text.trim()) {
+    toast.error(t('jobs.card.needsRequest'))
+    return select(j.id)
+  }
+  return act(j, () => api.startJob(j.projectId, j.id), t('jobs.toast.begun'))
+}
+const closeByHand = (j: Job) => act(j, () => api.moveJob(j.projectId, j.id, 'done'), t('jobs.toast.byHand'))
+const toBacklog = (j: Job) => act(j, () => api.moveJob(j.projectId, j.id, 'backlog'), t('jobs.toast.backlog'))
 
 const selectedId = computed(() => (route.query.job as string | undefined) ?? null)
 const selected = computed(() => jobs.value.find(j => j.id === selectedId.value) ?? null)
@@ -161,8 +205,8 @@ const dot: Record<Job['state'], string> = {
 
         <!-- All jobs -->
         <section v-else>
-          <div class="mb-1.5 flex items-center gap-1.5">
-            <h2 class="text-xs font-medium text-muted-foreground">{{ t('jobs.allTitle') }}</h2>
+          <div class="mb-1.5 flex flex-wrap items-center gap-1.5">
+            <h2 class="text-xs font-medium text-muted-foreground max-sm:sr-only">{{ view === 'board' ? t('jobs.view.boardTitle') : t('jobs.allTitle') }}</h2>
             <button
               v-if="stageFilter" type="button"
               class="flex h-5 items-center gap-1 rounded-full bg-primary/10 pr-1 pl-2 text-[11px] font-medium text-primary hover:bg-primary/20"
@@ -170,17 +214,45 @@ const dot: Record<Job['state'], string> = {
             >
               {{ t(`jobs.stages.${stageFilter}`) }} · {{ sorted.length }} <X class="size-3" />
             </button>
+            <div class="ml-auto flex min-w-0 items-center gap-1.5 max-sm:w-full">
+              <label class="relative min-w-0 flex-1 sm:w-44 sm:flex-none">
+                <Search class="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                <input v-model="query" type="search" class="h-7 w-full rounded-md border bg-background pr-1.5 pl-7 text-base outline-none focus-visible:border-primary/50 focus-visible:ring-2 focus-visible:ring-primary/10 sm:text-xs pointer-coarse:h-9" :placeholder="t('jobs.view.search')" :aria-label="t('jobs.view.search')" @keydown.esc="query = ''">
+              </label>
+              <select
+                v-if="labels.length" :value="label" :aria-label="t('jobs.view.label')"
+                class="h-7 max-w-32 min-w-0 rounded-md border bg-background px-1.5 text-xs pointer-coarse:h-9" :class="label && 'border-primary/50 text-primary'"
+                @change="picked = ($event.target as HTMLSelectElement).value"
+              >
+                <option value="">{{ t('jobs.view.allLabels') }}</option>
+                <option v-for="l in labels" :key="l" :value="l">{{ l }}</option>
+              </select>
+              <div class="flex shrink-0 rounded-md border p-0.5" role="radiogroup" :aria-label="t('jobs.view.title')">
+                <button
+                  v-for="v in ([['list', List], ['board', Columns3]] as const)" :key="v[0]" type="button" role="radio" :aria-checked="view === v[0]" :aria-label="t(`jobs.view.${v[0]}`)" :title="t(`jobs.view.${v[0]}`)"
+                  class="grid h-[22px] w-7 place-items-center rounded transition-colors pointer-coarse:size-8" :class="view === v[0] ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'"
+                  @click="view = v[0]"
+                ><component :is="v[1]" class="size-3.5" /></button>
+              </div>
+            </div>
           </div>
-          <p v-if="stageFilter && !sorted.length" class="rounded-xl border border-dashed px-3 py-4 text-center text-xs text-muted-foreground">{{ t('jobs.filterEmpty') }}</p>
+          <p v-if="(stageFilter || filtered) && !sorted.length" class="rounded-xl border border-dashed px-3 py-4 text-center text-xs text-muted-foreground">
+            {{ filtered ? t('jobs.view.noMatch') : t('jobs.filterEmpty') }}
+            <button v-if="filtered" type="button" class="touch-area relative ml-1 text-primary hover:underline" @click="clearFilters">{{ t('jobs.clearFilter') }}</button>
+          </p>
+          <JobBoard
+            v-else-if="view === 'board'" :jobs="sorted" :stages="stageFilter ? [stageFilter] : stages" :pipeline="pipeline" :selected="selectedId" :busy="moving" :dot="dot"
+            @select="(id) => select(id)" @start="startCard" @by-hand="closeByHand" @to-backlog="toBacklog"
+          />
           <ul v-else class="divide-y overflow-hidden rounded-xl border bg-card shadow-xs">
             <li v-for="j in sorted" :key="j.id">
               <div
                 role="button" tabindex="0"
                 class="group flex cursor-pointer items-center gap-2.5 px-3 py-2 transition-colors hover:bg-accent/40"
                 :class="selectedId === j.id && 'bg-brand-soft/60 hover:bg-brand-soft/60'"
-                @click="select(j.id)" @keydown.enter="select(j.id)"
+                @click="select(j.id)" @keydown.enter.self="select(j.id)"
               >
-                <span class="size-2 shrink-0 rounded-full" :class="dot[j.state]" />
+                <span class="size-2 shrink-0 rounded-full" :class="j.stage === 'backlog' ? 'border border-dashed border-muted-foreground' : dot[j.state]" />
                 <div class="min-w-0 flex-1">
                   <p class="truncate text-[13px]"><span class="font-mono text-muted-foreground">{{ j.key }}</span> {{ j.title }}</p>
                   <p class="truncate text-[11px] text-muted-foreground">
@@ -188,9 +260,17 @@ const dot: Record<Job['state'], string> = {
                     · {{ cardMeta(j) }}
                   </p>
                 </div>
+                <span v-for="l in (j.labels ?? []).slice(0, 2)" :key="l" class="hidden max-w-24 shrink-0 truncate rounded bg-muted px-1.5 text-[10px] text-muted-foreground md:block">{{ l }}</span>
                 <span v-if="j.slot" class="grid size-5 shrink-0 place-items-center rounded bg-primary font-mono text-[10px] font-semibold text-primary-foreground" :title="slots.find(s => s.id === j.slot)?.name">{{ j.slot.slice(0, 2) }}</span>
                 <Button
-                  v-if="needsAnswer(j)" variant="ghost" size="sm"
+                  v-if="j.stage === 'backlog'" variant="ghost" size="sm" :disabled="moving.has(j.id)" :aria-label="`${t('jobs.card.start')}: ${j.key}`"
+                  class="h-7 shrink-0 bg-primary/10 px-2 text-xs text-primary hover:bg-primary/20 hover:text-primary"
+                  @click.stop="startCard(j)"
+                >
+                  <Play class="size-3.5" /> <span class="hidden md:inline">{{ t('jobs.card.start') }}</span>
+                </Button>
+                <Button
+                  v-else-if="needsAnswer(j)" variant="ghost" size="sm"
                   class="h-7 shrink-0 bg-warning/10 px-2 text-xs text-warning hover:bg-warning/20 hover:text-warning"
                   @click.stop="select(j.id, answerTab(j))"
                 >
@@ -215,7 +295,7 @@ const dot: Record<Job['state'], string> = {
       </aside>
     </div>
 
-    <NewJobDialog v-model:open="newOpen" @created="(j) => select(j.id, 'analysis')" />
+    <NewJobDialog v-model:open="newOpen" @created="(j) => select(j.id)" />
 
     <!-- Full-screen panel on narrow screens -->
     <Sheet v-model:open="sheetOpen">

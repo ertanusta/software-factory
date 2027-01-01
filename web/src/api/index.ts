@@ -111,6 +111,9 @@ export const api = {
   createJob: (id: string, input: CreateJobInput) => req<Job>('POST', `/api/projects/${id}/jobs`, input),
   getJob: (id: string, jobId: string) => req<Job>('GET', `/api/projects/${id}/jobs/${jobId}`),
   updateJob: (id: string, jobId: string, input: UpdateJobInput) => req<Job>('PATCH', `/api/projects/${id}/jobs/${jobId}`, input),
+  /** The user's own notes; jobs come without them */
+  userNotes: (id: string, jobId: string) => req<{ text: string }>('GET', `/api/projects/${id}/jobs/${jobId}/user-notes`),
+  saveUserNotes: (id: string, jobId: string, text: string) => req<void>('PUT', `/api/projects/${id}/jobs/${jobId}/user-notes`, { text }),
   deleteJob: (id: string, jobId: string) => req<void>('DELETE', `/api/projects/${id}/jobs/${jobId}`),
   answerJob: (id: string, jobId: string, answers: { id: string; answer: string[] }[]) =>
     req<Job>('POST', `/api/projects/${id}/jobs/${jobId}/answer`, { answers }),

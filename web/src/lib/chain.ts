@@ -207,5 +207,7 @@ export function runsWithoutAgent(job: Job, pipeline: PipelineSettings | undefine
 
 /** Status label of the job */
 export function stateLabel(job: Job, pipeline: PipelineSettings | undefined): string {
+  if (job.stage === 'backlog') return t('jobs.stages.backlog')
+  if (job.byHand) return t('jobs.card.byHand')
   return runsWithoutAgent(job, pipeline) ? t('jobs.stepRunning') : t(`jobs.states.${job.state}`)
 }

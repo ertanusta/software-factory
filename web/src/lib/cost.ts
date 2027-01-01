@@ -3,7 +3,7 @@ import type { AgentSession, Job, Stage } from '@/api/types'
 
 export type CostSum = { cost: number; input: number; output: number; cacheRead: number; cacheWrite: number; sessions: number }
 
-const STAGES: Stage[] = ['analysis', 'planning', 'development', 'test', 'chain', 'done']
+const STAGES: Stage[] = ['backlog', 'analysis', 'planning', 'development', 'test', 'chain', 'done']
 
 export function emptySum(): CostSum {
   return { cost: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, sessions: 0 }

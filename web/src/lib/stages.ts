@@ -5,7 +5,7 @@ import type { Job, PipelineSettings, Stage } from '@/api/types'
 export function visibleStages(pipeline: Pick<PipelineSettings, 'testStageEnabled' | 'chain'> | null | undefined, jobs: Job[]): Stage[] {
   const test = !!pipeline?.testStageEnabled || jobs.some(j => j.stage === 'test' || j.checks?.some(c => c.stage === 'test'))
   const chain = (pipeline?.chain?.length ?? 0) > 0 || jobs.some(j => j.stage === 'chain' || j.checks?.some(c => c.stage === 'chain'))
-  return ['analysis', 'planning', 'development', ...(test ? ['test' as const] : []), ...(chain ? ['chain' as const] : []), 'done']
+  return ['backlog', 'analysis', 'planning', 'development', ...(test ? ['test' as const] : []), ...(chain ? ['chain' as const] : []), 'done']
 }
 
 /** The server's `Action::Rework` condition: in Test or Chain, pending (blocked/waiting/approval) and the last run of this round failed. */

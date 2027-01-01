@@ -47,6 +47,6 @@ export function locate(note: ReviewNote, file: DiffFile): [number, number] | nul
 
 /** Whether the server takes notes in the job's current state (`jobs/diff.rs` `send_notes`) */
 export function canSendNotes(job: Job): boolean {
-  if (job.guardrail || job.stage === 'analysis' || job.stage === 'planning' || job.state === 'question') return false
+  if (job.guardrail || job.byHand || job.stage === 'backlog' || job.stage === 'analysis' || job.stage === 'planning' || job.state === 'question') return false
   return job.state !== 'running' || job.stage === 'development'
 }

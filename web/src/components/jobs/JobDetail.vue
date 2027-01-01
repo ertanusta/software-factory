@@ -10,13 +10,15 @@ import { byStage, byTask, totalTokens, type CostSum } from '@/lib/cost'
 import { jobsState, refreshSlots, upsertJob } from '@/stores/jobs'
 import { appState } from '@/stores/app'
 import { canRetryNode, canRework, visibleStages } from '@/lib/stages'
-import { analysisQuestions, answerTab, needsAnswer } from '@/lib/questions'
+import { analysisQuestions, answerTab, defaultTab, needsAnswer } from '@/lib/questions'
+import { canBacklog, firstStage, isCard } from '@/lib/board'
 import { nodeName, runsWithoutAgent, stateLabel } from '@/lib/chain'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import MarkdownDoc from '@/components/analysis/MarkdownDoc.vue'
+import CardPanel from './CardPanel.vue'
 import ChatPanel from './ChatPanel.vue'
 import BrowserPanel from './BrowserPanel.vue'
 import DiffPanel from './DiffPanel.vue'
@@ -34,7 +36,9 @@ const props = defineProps<{ job: Job; slot: SlotView | null; expanded?: boolean 
 const tab = defineModel<string>('tab', { default: 'chat' })
 const emit = defineEmits<{ close: []; toggleExpand: [] }>()
 
-const showAnalysis = computed(() => props.job.stage === 'analysis' || analysisQuestions(props.job).length > 0 || !!props.job.spec)
+const showAnalysis = computed(() => props.job.stage === 'analysis' || analysisQuestions(props.job).length > 0 || (!!props.job.spec && props.job.runAnalysis !== false))
+/** In the Backlog or closed by hand: only the card and its events */
+const card = computed(() => isCard(props.job))
 const modelLabel = computed(() => sessionModelLabel(props.job.sessions))
 const events = computed(() => [...props.job.events].reverse())
 const project = computed(() => appState.projects.find(p => p.id === jobsState.projectId))
@@ -67,7 +71,9 @@ watch(() => [props.job.id, props.job.stage, memoryOn.value] as const, ([id], old
   loadMemory()
 }, { immediate: true })
 const showMemory = computed(() => memoryOn.value && (props.job.stage === 'done' || !!jobMemory.value?.notes.length || !!jobMemory.value?.used.length || !!jobMemory.value?.queue))
-const tabs = computed(() => [
+const detailsTab = computed(() => ({ id: 'details', label: t('jobs.tabs.details'), badge: undefined }))
+const eventsTab = computed(() => ({ id: 'events', label: t('jobs.tabs.events'), badge: props.job.events.length || undefined }))
+const tabs = computed(() => card.value ? [detailsTab.value, eventsTab.value] : [
   ...(showAnalysis.value ? [{ id: 'analysis', label: t('jobs.tabs.analysis'), badge: needsAnswer(props.job) && answerTab(props.job) === 'analysis' ? '!' : undefined }] : []),
   { id: 'chat', label: t('jobs.tabs.chat'), badge: needsAnswer(props.job) && answerTab(props.job) === 'chat' ? '!' : undefined },
   { id: 'browser', label: t('jobs.tabs.browser'), badge: props.slot?.app ? 1 : undefined },
@@ -77,11 +83,23 @@ const tabs = computed(() => [
   ...(showTest.value ? [{ id: 'test', label: t('jobs.tabs.test'), badge: lastTest.value && !lastTest.value.passed ? '!' : undefined }] : []),
   ...(showChain.value ? [{ id: 'chain', label: t('jobs.tabs.chain'), badge: lastChain.value && !lastChain.value.passed ? '!' : undefined }] : []),
   ...(showMemory.value ? [{ id: 'memory', label: t('memory.job.tab'), badge: jobMemory.value?.notes.filter((n) => n.status === 'active').length || undefined }] : []),
-  { id: 'events', label: t('jobs.tabs.events'), badge: props.job.events.length || undefined },
+  detailsTab.value,
+  eventsTab.value,
 ])
+// A card has no chat or plan, whatever the address says
+const shownTab = computed(() => (card.value && tab.value !== 'events' ? 'details' : tab.value))
+// Started from the card: on to the tab where the work shows
+watch(() => [props.job.id, card.value] as const, ([id, now], [oldId, before]) => {
+  if (id === oldId && before && !now && tab.value !== 'events') tab.value = defaultTab(props.job)
+})
 const toneClass = { ok: 'bg-success', warn: 'bg-warning', info: 'bg-primary', error: 'bg-destructive' } as const
 // Move menu: Test only if the setting is on / the project has test history (always if the job is in Test)
-const STAGES = computed<Stage[]>(() => visibleStages(pipeline.value, [props.job, ...jobsState.jobs]))
+const STAGES = computed<Stage[]>(() => {
+  if (props.job.stage === 'backlog') return [firstStage(props.job), 'done']
+  if (props.job.byHand) return ['backlog']
+  return visibleStages(pipeline.value, [props.job, ...jobsState.jobs]).filter(s => s !== 'backlog' || canBacklog(props.job))
+})
+const moveLabel = (s: Stage) => (props.job.stage === 'backlog' && s === 'done' ? t('jobs.card.byHand') : t('jobs.moveToStage', { stage: t(`jobs.stages.${s}`) }))
 
 // ---------- actions ----------
 const busy = ref(false)
@@ -176,10 +194,11 @@ const taskTone = { todo: 'text-muted-foreground', active: 'animate-pulse text-pr
             <ChevronDown class="size-3" />
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start" class="w-44">
-            <DropdownMenuItem v-for="s in STAGES.filter(x => x !== job.stage)" :key="s" class="text-xs" @select="moveTo(s)">{{ t('jobs.moveToStage', { stage: t(`jobs.stages.${s}`) }) }}</DropdownMenuItem>
+            <DropdownMenuItem v-for="s in STAGES.filter(x => x !== job.stage)" :key="s" class="text-xs" @select="moveTo(s)">{{ moveLabel(s) }}</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
-        <span class="rounded bg-muted px-1.5 py-0.5 text-muted-foreground" :class="job.state === 'running' && 'bg-primary/10 text-primary'">{{ stateLabel(job, pipeline) }}<template v-if="job.state === 'running' && modelLabel && !runsWithoutAgent(job, pipeline)"> · <span class="font-mono">{{ modelLabel }}</span></template></span>
+        <span v-if="job.stage !== 'backlog'" class="rounded bg-muted px-1.5 py-0.5 text-muted-foreground" :class="job.state === 'running' && 'bg-primary/10 text-primary'">{{ stateLabel(job, pipeline) }}<template v-if="job.state === 'running' && modelLabel && !runsWithoutAgent(job, pipeline)"> · <span class="font-mono">{{ modelLabel }}</span></template></span>
+        <span v-for="l in job.labels ?? []" :key="l" class="max-w-40 truncate rounded border px-1.5 py-0.5 text-muted-foreground">{{ l }}</span>
         <span v-if="slot" class="rounded bg-primary px-1.5 py-0.5 font-mono font-semibold text-primary-foreground">slot {{ slot.id }}</span>
         <span v-if="job.branch" class="flex min-w-0 items-center gap-1 font-mono text-muted-foreground"><GitBranch class="size-3" /><span class="truncate">{{ job.branch }}</span></span>
         <span v-if="job.costUsd" class="text-muted-foreground">· {{ formatCost(job.costUsd) }}</span>
@@ -188,7 +207,7 @@ const taskTone = { todo: 'text-muted-foreground', active: 'animate-pulse text-pr
           <template v-for="(k, i) in job.splitInto" :key="k"><component :is="jobLink(k) ? 'RouterLink' : 'span'" :to="jobLink(k)" class="font-mono hover:text-foreground hover:underline">{{ k }}</component><template v-if="i < job.splitInto.length - 1">, </template></template>
         </span>
       </div>
-      <div class="flex flex-wrap items-center gap-1.5">
+      <div v-if="!card" class="flex flex-wrap items-center gap-1.5">
         <p class="flex min-w-0 flex-1 items-center gap-1.5 truncate text-xs text-muted-foreground">
           <span v-if="job.state === 'running'" class="size-1.5 shrink-0 animate-pulse rounded-full bg-primary" />
           <span class="truncate">{{ job.note }}</span>
@@ -220,9 +239,9 @@ const taskTone = { todo: 'text-muted-foreground', active: 'animate-pulse text-pr
     <!-- Tabs -->
     <div class="flex gap-3 overflow-x-auto border-b px-3 [scrollbar-width:none] sm:px-4" role="tablist">
       <button
-        v-for="tb in tabs" :key="tb.id" type="button" role="tab" :aria-selected="tab === tb.id"
+        v-for="tb in tabs" :key="tb.id" type="button" role="tab" :aria-selected="shownTab === tb.id"
         class="-mb-px flex h-9 shrink-0 items-center gap-1 border-b-2 text-xs transition-colors"
-        :class="tab === tb.id ? 'border-primary font-medium text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'"
+        :class="shownTab === tb.id ? 'border-primary font-medium text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'"
         @click="tab = tb.id"
       >
         {{ tb.label }}
@@ -232,6 +251,9 @@ const taskTone = { todo: 'text-muted-foreground', active: 'animate-pulse text-pr
     </div>
 
     <div class="min-h-0 flex-1">
+      <!-- Kept alive: what was typed survives a look at another tab -->
+      <KeepAlive :max="5"><CardPanel v-if="shownTab === 'details'" :key="job.id" :job="job" /></KeepAlive>
+      <template v-if="shownTab !== 'details'">
       <AnalysisPanel v-if="tab === 'analysis' && showAnalysis" :key="job.id" :job="job" @open-chat="tab = 'chat'" />
       <ChatPanel v-else-if="tab === 'chat'" :key="job.id" :job="job" />
       <BrowserPanel v-else-if="tab === 'browser'" :slot="slot" />
@@ -299,6 +321,7 @@ const taskTone = { todo: 'text-muted-foreground', active: 'animate-pulse text-pr
           <p class="mt-2 text-[13px] text-muted-foreground">{{ t('jobs.summaryBody') }}</p>
         </div>
       </div>
+      </template>
     </div>
 
     <ReleaseSlotDialog v-model:open="releaseOpen" :slot-id="slot?.id ?? null" />

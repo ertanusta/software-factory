@@ -17,7 +17,7 @@ const props = defineProps<{ project: Project }>()
 // If an old project response has no `memory`, the server default (on, always)
 const defaultGuardrails = (): GuardrailSettings => ({ screenInput: true, containTainted: true, maxFeedbackRounds: 5, maxNotesPerAuthor: 3, extraProtected: [] })
 const clone = (p: PipelineSettings): PipelineSettings =>
-  JSON.parse(JSON.stringify({ ...p, chain: p.chain ?? [], memory: p.memory ?? { enabled: true, window: 'always', wiki: true }, guardrails: { ...defaultGuardrails(), ...p.guardrails } }))
+  JSON.parse(JSON.stringify({ ...p, runAnalysis: p.runAnalysis !== false, runPlanning: p.runPlanning !== false, chain: p.chain ?? [], memory: p.memory ?? { enabled: true, window: 'always', wiki: true }, guardrails: { ...defaultGuardrails(), ...p.guardrails } }))
 const memory = computed(() => form.value.memory ?? { enabled: true, window: 'always' as const, wiki: true })
 function setMemory(patch: Partial<NonNullable<PipelineSettings['memory']>>) {
   form.value.memory = { ...memory.value, ...patch }
@@ -64,6 +64,10 @@ const transitions = computed<{ key: TransitionKey; id: string }[]>(() => {
 })
 const chainOk = computed(() => Object.keys(chainErrors(form.value.chain)).length === 0)
 const modes: Transition[] = ['auto', 'manual']
+const stageDefaults = [
+  { key: 'runAnalysis', label: 'jobs.stages.analysis', on: 'jobs.card.analysisOn', off: 'jobs.card.analysisOff' },
+  { key: 'runPlanning', label: 'jobs.stages.planning', on: 'jobs.card.planningOn', off: 'jobs.card.planningOff' },
+] as const
 const phaseToggles = [
   { key: 'reviewEnabled', label: 'pipeline.reviewPhase', hint: 'pipeline.reviewPhaseHint' },
   { key: 'testEnabled', label: 'pipeline.testPhase', hint: 'pipeline.testPhaseHint' },
@@ -127,6 +131,22 @@ async function save() {
       </div>
       <div class="space-y-3 px-4 py-3">
         <!-- Transitions -->
+        <div>
+          <p class="field-label">{{ t('pipeline.newJobs') }}</p>
+          <div class="mt-1 grid gap-1.5 sm:grid-cols-2">
+            <button v-for="p in stageDefaults" :key="p.key" type="button" role="switch" class="choice" :aria-checked="form[p.key]" :aria-pressed="form[p.key]" @click="form[p.key] = !form[p.key]">
+              <span class="min-w-0 flex-1">
+                <span class="block text-[13px] font-medium">{{ t(p.label) }}</span>
+                <span class="field-hint block">{{ t(form[p.key] ? p.on : p.off) }}</span>
+              </span>
+              <span class="mt-0.5 flex h-4 w-7 shrink-0 items-center rounded-full p-0.5 transition-colors" :class="form[p.key] ? 'bg-primary' : 'bg-muted'">
+                <span class="size-3 rounded-full bg-background shadow transition-transform" :class="form[p.key] && 'translate-x-3'" />
+              </span>
+            </button>
+          </div>
+          <p class="field-hint mt-1">{{ t('pipeline.newJobsHint') }}</p>
+        </div>
+
         <div>
           <p class="field-label">{{ t('pipeline.transitions') }}</p>
           <ul class="mt-1 divide-y rounded-lg border">

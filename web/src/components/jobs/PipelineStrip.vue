@@ -14,7 +14,7 @@ const toneOf = (j: Job): Tone => (j.state === 'running' ? 'running' : ACTION.inc
 
 const PHASES: Phase[] = ['dev', 'review', 'test']
 // Grid by column count (Test and Chain are optional)
-const GRID: Record<number, string> = { 4: 'min-w-[420px] grid-cols-4', 5: 'min-w-[520px] grid-cols-5', 6: 'min-w-[620px] grid-cols-6' }
+const GRID: Record<number, string> = { 5: 'min-w-[500px] grid-cols-5', 6: 'min-w-[600px] grid-cols-6', 7: 'min-w-[700px] grid-cols-7' }
 const CIRCLE: Record<Tone, string> = {
   running: 'border-success bg-success-soft text-success ring-4 ring-success/10',
   action: 'border-warning bg-warning-soft text-warning ring-4 ring-warning/10',
@@ -41,7 +41,7 @@ const columns = computed(() => props.stages.map((stage) => {
 
 <template>
   <div class="-mx-3 overflow-x-auto px-3 [scrollbar-width:none] sm:mx-0 sm:px-0">
-    <ol class="relative grid rounded-xl border bg-card px-2 py-3 shadow-xs" :class="GRID[stages.length] ?? GRID[4]">
+    <ol class="relative grid rounded-xl border bg-card px-2 py-3 shadow-xs" :class="GRID[stages.length] ?? GRID[5]">
       <li
         v-for="(c, i) in columns" :key="c.stage" role="button" tabindex="0"
         class="relative flex cursor-pointer flex-col items-center rounded-lg px-1 py-1 text-center outline-none transition-colors hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-ring/50"
