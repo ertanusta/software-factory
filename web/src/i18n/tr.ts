@@ -1238,7 +1238,7 @@ export default {
       report: 'Rapor',
       untested: 'Denenmedi ({n})',
       untestedShort: '{n} denenmedi',
-      untestedHint: 'Test hata bulmadı ama bunları deneyemedi. Geliştirmeye gönderirsen bunları kodda kanıtlayan testler yazılır.',
+      untestedHint: 'Test hata bulmadı ama bunları deneyemedi. Geliştirmeye alırsan bunları kodda kanıtlayan testler yazılır.',
       accept: 'Kabul et ve devam et',
       again: 'Yeniden test et',
       rerunHint: 'Testi taze oturumla yeniden koşar',

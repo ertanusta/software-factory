@@ -84,7 +84,7 @@ const quiet = 'text-muted-foreground hover:bg-accent hover:text-foreground'
 
 <template>
   <div ref="scroller" class="overflow-x-auto pb-2" role="group" :aria-label="t('jobs.view.board')">
-    <div class="flex min-w-max items-start gap-2">
+    <div class="flex min-w-max gap-2">
       <section
         v-for="c in columns" :key="c.stage" :data-stage="c.stage" :aria-label="t(`jobs.stages.${c.stage}`)"
         class="flex w-52 flex-1 flex-col rounded-xl border bg-muted/40 p-1.5 transition-colors"

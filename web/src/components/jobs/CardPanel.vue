@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // The card of a job: in the Backlog everything can be edited and the job is started or closed here;
 // later the title, type, priority, labels and notes, and the choices of stages that have not started.
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, useTemplateRef, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import { Check, LoaderCircle, Play, RotateCcw, Undo2 } from 'lucide-vue-next'
 import { api, type Job } from '@/api'
@@ -31,6 +31,13 @@ function refresh() {
 watch(() => props.job, refresh, { immediate: true })
 const locked = computed(() => lockedFields(props.job))
 const conflicts = computed(() => both.value.filter(f => !locked.value.includes(f)))
+const conflictBox = useTemplateRef<HTMLElement>('conflictBox')
+// It is at the top of the form, the button that reveals it at the bottom
+watch(() => conflicts.value.length + (draft.value.otherNotes === null ? 0 : 1), async (n, before) => {
+  if (n <= before) return
+  await nextTick()
+  conflictBox.value?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+})
 const changes = computed(() => changedFields(draft.value))
 /** Typed, but the job has moved on and it can no longer be saved */
 const stuck = computed(() => changes.value.filter(f => locked.value.includes(f)))
@@ -117,18 +124,22 @@ const btn = 'h-7 px-2 text-xs max-sm:flex-1 pointer-coarse:h-9'
 <template>
   <form class="flex h-full min-h-0 flex-col" data-drafts @submit.prevent="savable && draft.draft.title.trim() && save()">
     <div class="min-h-0 flex-1 overflow-y-auto px-3 py-3 sm:px-4">
-      <div v-if="conflicts.length || draft.otherNotes !== null" role="alert" class="mb-3 rounded-lg border border-warning/40 bg-warning/5 px-3 py-2 text-xs" data-testid="conflict">
+      <div v-if="conflicts.length || draft.otherNotes !== null" ref="conflictBox" role="alert" class="mb-3 rounded-lg border border-warning/40 bg-warning/5 px-3 py-2 text-xs" data-testid="conflict">
         <p class="font-medium text-warning">{{ t('jobs.card.conflict') }}</p>
         <ul class="mt-1 space-y-1">
           <li v-for="f in conflicts" :key="f" class="flex flex-wrap items-baseline gap-x-2">
             <span class="min-w-0 flex-1 basis-48 break-words"><span class="text-muted-foreground">{{ names[f] }}:</span> <span class="line-clamp-4 whitespace-pre-wrap">{{ shown(f) }}</span></span>
-            <button type="button" :class="link" @click="choose(f, true)">{{ t('jobs.card.keepMine') }}</button>
-            <button type="button" :class="link" @click="choose(f, false)">{{ t('jobs.card.takeTheirs') }}</button>
+            <span class="flex gap-3">
+              <button type="button" :class="link" @click="choose(f, true)">{{ t('jobs.card.keepMine') }}</button>
+              <button type="button" :class="link" @click="choose(f, false)">{{ t('jobs.card.takeTheirs') }}</button>
+            </span>
           </li>
           <li v-if="draft.otherNotes !== null" class="flex flex-wrap items-baseline gap-x-2">
             <span class="min-w-0 flex-1 basis-48 break-words"><span class="text-muted-foreground">{{ t('jobs.card.notes') }}:</span> <span class="line-clamp-4 whitespace-pre-wrap">{{ draft.otherNotes || t('jobs.card.empty') }}</span></span>
-            <button type="button" :class="link" @click="chooseNotes(true)">{{ t('jobs.card.keepMine') }}</button>
-            <button type="button" :class="link" @click="chooseNotes(false)">{{ t('jobs.card.takeTheirs') }}</button>
+            <span class="flex gap-3">
+              <button type="button" :class="link" @click="chooseNotes(true)">{{ t('jobs.card.keepMine') }}</button>
+              <button type="button" :class="link" @click="chooseNotes(false)">{{ t('jobs.card.takeTheirs') }}</button>
+            </span>
           </li>
         </ul>
       </div>

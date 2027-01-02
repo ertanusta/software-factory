@@ -21,7 +21,7 @@ const lost = computed(() => {
   const branchGoes = !!j.branch && !!props.slotId && !!teardown.value?.deleteBranch
   const unmerged = j.branch && (j.stage !== 'done' || jobsState.unmerged[j.id])
   return [
-    t(j.sessions.length ? 'jobs.delete.record' : 'jobs.delete.card'),
+    t(j.sessions.length || j.tasks?.length || j.checks?.length || j.spec ? 'jobs.delete.record' : 'jobs.delete.card'),
     ...(props.slotId ? [t('jobs.delete.slot', { id: props.slotId })] : []),
     ...(j.branch ? [t(branchGoes ? (unmerged ? 'jobs.delete.branchLost' : 'jobs.delete.branchGoes') : unmerged ? 'jobs.delete.branchStaysOpen' : 'jobs.delete.branchStays', { branch: j.branch })] : []),
     ...(j.prs?.length || j.external ? [t('jobs.delete.outside')] : []),
@@ -36,6 +36,8 @@ const busy = ref(false)
 watch(open, async (v) => {
   blocked.value = ''
   files.value = []
+  // An earlier message would lie over the buttons on a phone
+  if (v) toast.dismiss()
   if (!v || !props.slotId) return
   checking.value = true
   try {
